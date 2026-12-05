@@ -1,0 +1,69 @@
+{
+    "$schema": "https://raw.githubusercontent.com/BetterNCM/BetterNCM-Plugins/refs/heads/master/manifest-schema.json",
+    "manifest_version": 1,
+    "name": "NCM Tweaks",
+    "slug": "ncm-tweaks",
+    "version": "0.3.0",
+    "author": "eepytofu",
+    "description": "Native audio timing fixes, telemetry/promo/P2P blocking, and UI cleanup for NetEase Cloud Music",
+    "betterncm_version": ">=1.0.0",
+    "ncm3-compatible": true,
+    "native_plugin": "backend.dll",
+    "injects": {
+        "Main": [
+            {
+                "file": "src/settings.js"
+            },
+            {
+                "file": "src/telemetry.js"
+            },
+            {
+                "file": "src/ui.js"
+            },
+            {
+                "file": "src/panel.js"
+            },
+            {
+                "file": "src/main.js"
+            }
+        ]
+    },
+    "hijacks": {
+        ">=3.1.21": {
+            "orpheus://orpheus/pub/app.html": [
+                {
+                    "type": "replace",
+                    "id": "ncm-tweaks-early-telemetry",
+                    "from": "<script>window._enterAppTime=(new Date).getTime()</script>",
+                    "to": "<script>window._enterAppTime=(new Date).getTime();(function(){var on=true;try{var s=JSON.parse(localStorage.getItem('ncm-tweaks:settings')||'{}');if(s.blockTelemetry===false)on=false;}catch(e){}window.__ncmTweaksBlockTelemetry=on;window.__ncmTweaksEarlyBlocked=[];window.__ncmTweaksEarlyBlockedCount=0;var hosts=Object.assign(Object.create(null),{'acstatic-dun.126.net':1,'acstatic.dun.163yun.com':1,'ac.dun.163.com':1});var fileRe=/^(?:musicapm|desktopApmSdk|watchman|music-corona)[^/]*\\.js$/i;function hit(u){if(!u)return false;try{var p=new URL(u,location.href);if(hosts[p.hostname.toLowerCase()])return true;var path=p.pathname||'';var idx=path.lastIndexOf('/');return fileRe.test(idx===-1?path:path.slice(idx+1));}catch(e){return false;}}['appendChild','insertBefore'].forEach(function(m){var o=Node.prototype[m];if(typeof o!=='function')return;Node.prototype[m]=function(n){if(window.__ncmTweaksBlockTelemetry&&n&&n.tagName==='SCRIPT'){var u=n.src||(n.getAttribute&&n.getAttribute('src'))||'';if(hit(u)){window.__ncmTweaksEarlyBlockedCount+=1;if(window.__ncmTweaksEarlyBlocked.length>=20)window.__ncmTweaksEarlyBlocked.shift();window.__ncmTweaksEarlyBlocked.push(u);setTimeout(function(){try{n.dispatchEvent(new Event('load'));}catch(e){}},0);return n;}}return o.apply(this,arguments);};});window.__ncmTweaksEarlyHook=true;})();</script>"
+                }
+            ],
+            "orpheus://orpheus/pub/hybrid/app.chunk": [
+                {
+                    "type": "regex",
+                    "id": "ncm-tweaks-lyric-sync-main",
+                    "from": "Object\\(([a-zA-Z0-9_$]+)\\.auditTime\\)\\(500\\),(Object\\([a-zA-Z0-9_$]+\\.filter\\)\\(\\(\\)=>!\\(null===[a-zA-Z0-9_$]+\\|\\|void 0===[a-zA-Z0-9_$]+\\|\\|![a-zA-Z0-9_$]+\\.current\\)\\))",
+                    "to": "(function(s){var O=Object($1.filter)(Boolean)(s).constructor;return new O(function(sub){var t=0,last,has=false;function fl(){t=0;if(has){has=false;sub.next(last);}}var inner=s.subscribe({next:function(v){var w=window.__ncmTweaks;if(w){w._hijackMain=true;if(w.fixLyricTiming){if(t){clearTimeout(t);t=0;}has=false;sub.next(v);return;}}last=v;has=true;if(!t)t=setTimeout(fl,500);},error:function(e){if(t){clearTimeout(t);t=0;}sub.error(e);},complete:function(){if(t){clearTimeout(t);t=0;}has=false;sub.complete();}});return function(){if(t){clearTimeout(t);t=0;}inner.unsubscribe();};});}),$2"
+                },
+                {
+                    "type": "regex",
+                    "id": "ncm-tweaks-lyric-sync-mini",
+                    "from": "Object\\(([a-zA-Z0-9_$]+)\\.auditTime\\)\\(500\\),(Object\\([a-zA-Z0-9_$]+\\.map\\)\\([a-zA-Z0-9_$]+=>\\{const [a-zA-Z0-9_$]+=Number\\([a-zA-Z0-9_$]+\\.current\\),[a-zA-Z0-9_$]+=Object\\([a-zA-Z0-9_$]+\\.[a-zA-Z0-9_$]+\\)\\()",
+                    "to": "(function(s){var O=Object($1.filter)(Boolean)(s).constructor;return new O(function(sub){var t=0,last,has=false;function fl(){t=0;if(has){has=false;sub.next(last);}}var inner=s.subscribe({next:function(v){var w=window.__ncmTweaks;if(w){w._hijackMini=true;if(w.fixLyricTiming){if(t){clearTimeout(t);t=0;}has=false;sub.next(v);return;}}last=v;has=true;if(!t)t=setTimeout(fl,500);},error:function(e){if(t){clearTimeout(t);t=0;}sub.error(e);},complete:function(){if(t){clearTimeout(t);t=0;}has=false;sub.complete();}});return function(){if(t){clearTimeout(t);t=0;}inner.unsubscribe();};});}),$2"
+                },
+                {
+                    "type": "replace",
+                    "id": "ncm-tweaks-vip-cashier-auto",
+                    "from": "static openCashier(e){",
+                    "to": "static openCashier(e){if(e&&e.refer==='iosCashierPopWindow'&&window.__ncmTweaks&&window.__ncmTweaks.blockPromoPopups){window.__ncmTweaks._cashierBlocked=(window.__ncmTweaks._cashierBlocked||0)+1;return;}"
+                },
+                {
+                    "type": "replace",
+                    "id": "ncm-tweaks-vip-send-modal",
+                    "from": "static openGeneralSendVipModel(e){",
+                    "to": "static openGeneralSendVipModel(e){if(window.__ncmTweaks&&window.__ncmTweaks.blockPromoPopups){window.__ncmTweaks._sendVipBlocked=(window.__ncmTweaks._sendVipBlocked||0)+1;return;}"
+                }
+            ]
+        }
+    }
+}

@@ -1,0 +1,922 @@
+// Native tweaks for NetEase Cloud Music (BetterNCM native_plugin).
+// Audio timing fixes:
+// 1. Decoder seek-skip divides an already-in-seconds target timestamp by 1000 a second time.
+// 2. Stream decode loop skips post-seek PTS base sync for cached/streamed sources.
+// 3. DirectSound reset forgets to clear play/last-play cursors and races the render thread;
+//    WASAPI reset leaves position_us stale and ignores IAudioClock::GetPosition.
+
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <psapi.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <atomic>
+
+namespace {
+
+enum NcmProcessType : int32_t {
+    ProcUndetected = 0x0,
+    ProcMain       = 0x0001,
+    ProcRenderer   = 0x10,
+    ProcGpu        = 0x100,
+    ProcUtility    = 0x1000,
+};
+
+enum NativeApiType : int32_t {
+    ApiInt     = 0,
+    ApiBoolean = 1,
+    ApiDouble  = 2,
+    ApiString  = 3,
+    ApiV8Value = 4,
+};
+
+using NativeFunction = char* (__cdecl*)(void** args);
+using AddNativeApiFn = int (__cdecl*)(const NativeApiType* args, int argsNum, const char* id, NativeFunction fn);
+
+struct PluginAPI {
+    AddNativeApiFn addNativeAPI;
+    const char* betterncmVersion;
+    NcmProcessType processType;
+    const uint16_t (*ncmVersion)[3];
+};
+
+enum PatchBit : uint32_t {
+    PatchReadFrameDiv   = 1u << 0,
+    PatchDecodeLoopPts  = 1u << 1,
+    PatchStreamSeek     = 1u << 2,
+    PatchStreamCheck    = 1u << 3,
+    PatchDsReset        = 1u << 4,
+    PatchDsWaitPlay     = 1u << 5,
+    PatchDsWrite        = 1u << 6,
+    PatchWasapiReset    = 1u << 7,
+    PatchWasapiGetPos   = 1u << 8,
+    PatchBiReports      = 1u << 9,
+    PatchSubmitHint     = 1u << 10,
+    PatchBiUploads      = 1u << 11,
+    PatchApmReport      = 1u << 12,
+    PatchApmTrigger     = 1u << 13,
+    PatchCooper360      = 1u << 14,
+    PatchP2P            = 1u << 15,
+};
+
+enum FeatureBit : LONG {
+    FixLyricTiming   = 1 << 0,
+    BlockTelemetry   = 1 << 1,
+    BlockPromoPopups = 1 << 2,
+    BlockPushToasts  = 1 << 3,
+    BlockP2P         = 1 << 4,
+};
+
+constexpr DWORD kFeatureMask = 0x1Fu;
+
+struct SharedState {
+    // Protected during first creation by kInitMutexName; zero-filled until seeded.
+    volatile LONG initialized;
+    volatile LONG disabledFeatures;
+    volatile LONG mainReady;
+    volatile LONG patchMask;
+    volatile LONG seekCount;
+    volatile LONG dsResetCount;
+    volatile LONG staleDropCount;
+    volatile LONG wasapiResetCount;
+    volatile LONG wasapiPosCount;
+    volatile LONG biBlockedCount;
+    volatile LONG vipBlockedCount;
+    volatile LONG biUploadBlockedCount;
+    volatile LONG apmBlockedCount;
+    volatile LONG pushBlockedCount;
+    volatile LONG cooperBlockedCount;
+    volatile LONG p2pBlockedCount;
+};
+
+SharedState* g_shared = nullptr;
+HANDLE g_mapHandle = nullptr;
+CRITICAL_SECTION g_apiLock;
+CRITICAL_SECTION g_patchLock;
+CRITICAL_SECTION g_dsLock;
+char g_retBuf[512];
+
+// Byte-patch state (applied/restored dynamically when fixLyricTiming toggles).
+struct BytePatch {
+    uint8_t* addr = nullptr;
+    uint8_t orig[16] = {};
+    uint8_t patched[16] = {};
+    size_t len = 0;
+    bool active = false;
+};
+
+BytePatch g_patchReadFrameDiv;
+BytePatch g_patchDecodeLoopPts;
+std::atomic<bool> g_bytePatchesDesired{false};
+std::atomic<bool> g_bytePatchesDirty{false};
+uint32_t g_basePatchMask = 0;
+bool g_installMaskReady = false;
+
+// Seek / DirectSound synchronization across caller, decoder, and device threads.
+std::atomic<int> g_seekInProgress{0};
+std::atomic<uint64_t> g_seekStartTick{0};
+std::atomic<int> g_dsNeedsRestart{0};
+std::atomic<int> g_dsWasPlaying{0};
+
+constexpr wchar_t kRegSubKey[] = L"Software\\NcmTweaks";
+constexpr wchar_t kRegValueDisabled[] = L"disabledFeatures";
+constexpr wchar_t kSharedMapName[] = L"Local\\NcmTweaks_State";
+constexpr wchar_t kInitMutexName[] = L"Local\\NcmTweaks_Init";
+
+LONG loadPersistedDisabled() {
+    DWORD val = 0;
+    DWORD sz = sizeof(val);
+    if (RegGetValueW(HKEY_CURRENT_USER, kRegSubKey, kRegValueDisabled,
+                     RRF_RT_REG_DWORD, nullptr, &val, &sz) == ERROR_SUCCESS) {
+        return static_cast<LONG>(val & kFeatureMask);
+    }
+    return 0;
+}
+
+void savePersistedDisabled(LONG disabled) {
+    DWORD val = static_cast<DWORD>(disabled) & kFeatureMask;
+    RegSetKeyValueW(HKEY_CURRENT_USER, kRegSubKey, kRegValueDisabled,
+                    REG_DWORD, &val, sizeof(val));
+}
+
+bool initSharedState() {
+    if (g_shared) return true;
+    HANDLE initLock = CreateMutexW(nullptr, FALSE, kInitMutexName);
+    if (!initLock) return false;
+    DWORD wait = WaitForSingleObject(initLock, 2000);
+    if (wait != WAIT_OBJECT_0 && wait != WAIT_ABANDONED) {
+        CloseHandle(initLock);
+        return false;
+    }
+
+    g_mapHandle = CreateFileMappingW(
+        INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(SharedState),
+        kSharedMapName);
+    if (!g_mapHandle) {
+        ReleaseMutex(initLock);
+        CloseHandle(initLock);
+        return false;
+    }
+    void* view = MapViewOfFile(g_mapHandle, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(SharedState));
+    if (!view) {
+        CloseHandle(g_mapHandle);
+        g_mapHandle = nullptr;
+        ReleaseMutex(initLock);
+        CloseHandle(initLock);
+        return false;
+    }
+    auto* shared = static_cast<SharedState*>(view);
+    // Serialize first-time registry seeding across main and renderer processes.
+    if (InterlockedCompareExchange(&shared->initialized, 0, 0) == 0) {
+        InterlockedExchange(&shared->disabledFeatures, loadPersistedDisabled());
+        InterlockedExchange(&shared->initialized, 1);
+    }
+    g_shared = shared;
+    ReleaseMutex(initLock);
+    CloseHandle(initLock);
+    return true;
+}
+
+LONG sharedValue(volatile LONG& field) {
+    return InterlockedCompareExchange(&field, 0, 0);
+}
+
+bool isFeatureEnabled(FeatureBit feature) {
+    return g_shared && !(sharedValue(g_shared->disabledFeatures) & feature);
+}
+
+inline bool isLyricTimingEnabled() {
+    return isFeatureEnabled(FixLyricTiming);
+}
+
+// Parse hex pattern with "??" wildcards and scan [base, base + size).
+// Returns unique match, or nullptr if 0 or >1 matches are found.
+uint8_t* scanUniquePattern(const uint8_t* base, size_t size, const char* pattern) {
+    int16_t bytes[128];
+    size_t len = 0;
+    const char* p = pattern;
+    while (*p && len < sizeof(bytes) / sizeof(bytes[0])) {
+        while (*p == ' ' || *p == '\t') ++p;
+        if (!*p) break;
+        if (p[0] == '?' && p[1] == '?') {
+            bytes[len++] = -1;
+            p += 2;
+        } else {
+            auto hexVal = [](char c) -> int {
+                if (c >= '0' && c <= '9') return c - '0';
+                if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+                if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+                return -1;
+            };
+            int hi = hexVal(p[0]);
+            int lo = hexVal(p[1]);
+            if (hi < 0 || lo < 0) return nullptr;
+            bytes[len++] = static_cast<int16_t>((hi << 4) | lo);
+            p += 2;
+        }
+    }
+    if (len == 0 || size < len) return nullptr;
+
+    uint8_t* found = nullptr;
+    const size_t end = size - len;
+    const uint8_t first = static_cast<uint8_t>(bytes[0]);
+    for (size_t i = 0; i <= end; ++i) {
+        if (bytes[0] != -1 && base[i] != first) continue;
+        bool ok = true;
+        for (size_t j = 1; j < len; ++j) {
+            if (bytes[j] != -1 && base[i + j] != static_cast<uint8_t>(bytes[j])) {
+                ok = false;
+                break;
+            }
+        }
+        if (ok) {
+            if (found) return nullptr; // Refuse ambiguous matches.
+            found = const_cast<uint8_t*>(base + i);
+        }
+    }
+    return found;
+}
+
+bool getModuleTextSection(HMODULE mod, const uint8_t*& outBase, size_t& outSize) {
+    auto* base = reinterpret_cast<const uint8_t*>(mod);
+    auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return false;
+    auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE) return false;
+    auto* sec = IMAGE_FIRST_SECTION(nt);
+    for (WORD i = 0; i < nt->FileHeader.NumberOfSections; ++i) {
+        if (memcmp(sec[i].Name, ".text", 5) == 0 && (sec[i].Name[5] == '\0')) {
+            outBase = base + sec[i].VirtualAddress;
+            outSize = sec[i].Misc.VirtualSize;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool writeCode(void* dst, const void* src, size_t len) {
+    DWORD oldProt = 0;
+    if (!VirtualProtect(dst, len, PAGE_EXECUTE_READWRITE, &oldProt)) return false;
+    memcpy(dst, src, len);
+    VirtualProtect(dst, len, oldProt, &oldProt);
+    FlushInstructionCache(GetCurrentProcess(), dst, len);
+    return true;
+}
+
+// Install a 14-byte absolute x64 detour (FF 25 00 00 00 00 <addr64>).
+// Caller guarantees `stolenLen >= 14` covers whole non-RIP-relative prologue instructions.
+bool installDetour(uint8_t* target, void* hookFn, size_t stolenLen, void** outTrampoline) {
+    if (!target || stolenLen < 14) return false;
+    auto* tramp = static_cast<uint8_t*>(
+        VirtualAlloc(nullptr, stolenLen + 14, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+    if (!tramp) return false;
+
+    memcpy(tramp, target, stolenLen);
+    uint8_t jmpBack[14] = {0xFF, 0x25, 0x00, 0x00, 0x00, 0x00};
+    uint64_t resumeAddr = reinterpret_cast<uint64_t>(target + stolenLen);
+    memcpy(jmpBack + 6, &resumeAddr, sizeof(resumeAddr));
+    memcpy(tramp + stolenLen, jmpBack, sizeof(jmpBack));
+    FlushInstructionCache(GetCurrentProcess(), tramp, stolenLen + 14);
+
+    uint8_t jmpHook[32];
+    memset(jmpHook, 0x90, stolenLen);
+    jmpHook[0] = 0xFF;
+    jmpHook[1] = 0x25;
+    jmpHook[2] = 0x00;
+    jmpHook[3] = 0x00;
+    jmpHook[4] = 0x00;
+    jmpHook[5] = 0x00;
+    uint64_t hookAddr = reinterpret_cast<uint64_t>(hookFn);
+    memcpy(jmpHook + 6, &hookAddr, sizeof(hookAddr));
+
+    *outTrampoline = tramp;
+    if (!writeCode(target, jmpHook, stolenLen)) {
+        *outTrampoline = nullptr;
+        VirtualFree(tramp, 0, MEM_RELEASE);
+        return false;
+    }
+    return true;
+}
+
+bool applyBytePatch(BytePatch& patch, bool want) {
+    if (!patch.addr) return true;
+    if (patch.active == want) return true;
+    if (writeCode(patch.addr, want ? patch.patched : patch.orig, patch.len)) {
+        patch.active = want;
+        return true;
+    }
+    return false;
+}
+
+uint32_t syncBytePatches() {
+    EnterCriticalSection(&g_patchLock);
+    bool want = isLyricTimingEnabled();
+    bool ok1 = applyBytePatch(g_patchReadFrameDiv, want);
+    bool ok2 = applyBytePatch(g_patchDecodeLoopPts, want);
+    if (ok1 && ok2) {
+        g_bytePatchesDesired.store(want, std::memory_order_release);
+        g_bytePatchesDirty.store(false, std::memory_order_release);
+    } else {
+        g_bytePatchesDirty.store(true, std::memory_order_release);
+    }
+    uint32_t byteMask = 0;
+    if (g_patchReadFrameDiv.addr && (!want || g_patchReadFrameDiv.active)) byteMask |= PatchReadFrameDiv;
+    if (g_patchDecodeLoopPts.addr && (!want || g_patchDecodeLoopPts.active)) byteMask |= PatchDecodeLoopPts;
+    if (g_shared && g_installMaskReady) {
+        InterlockedExchange(&g_shared->patchMask, static_cast<LONG>(g_basePatchMask | byteMask));
+    }
+    LeaveCriticalSection(&g_patchLock);
+    return byteMask;
+}
+
+// --- DirectSound COM helpers (standard IDirectSoundBuffer vtable layout) ---
+inline HRESULT dsbGetStatus(void* dsb, DWORD* status) {
+    auto** vt = *reinterpret_cast<void***>(dsb);
+    using Fn = HRESULT(__stdcall*)(void*, DWORD*);
+    return reinterpret_cast<Fn>(vt[9])(dsb, status); // +0x48
+}
+
+inline HRESULT dsbPlayLooping(void* dsb) {
+    auto** vt = *reinterpret_cast<void***>(dsb);
+    using Fn = HRESULT(__stdcall*)(void*, DWORD, DWORD, DWORD);
+    return reinterpret_cast<Fn>(vt[12])(dsb, 0, 0, 1); // +0x60, DSBPLAY_LOOPING
+}
+
+inline HRESULT dsbSetCurrentPosition(void* dsb, DWORD pos) {
+    auto** vt = *reinterpret_cast<void***>(dsb);
+    using Fn = HRESULT(__stdcall*)(void*, DWORD);
+    return reinterpret_cast<Fn>(vt[13])(dsb, pos); // +0x68
+}
+
+inline HRESULT dsbStop(void* dsb) {
+    auto** vt = *reinterpret_cast<void***>(dsb);
+    using Fn = HRESULT(__stdcall*)(void*);
+    return reinterpret_cast<Fn>(vt[18])(dsb); // +0x90
+}
+
+// --- WASAPI IAudioClock COM helpers ---
+inline HRESULT clockGetFrequency(void* clk, uint64_t* freq) {
+    auto** vt = *reinterpret_cast<void***>(clk);
+    using Fn = HRESULT(__stdcall*)(void*, uint64_t*);
+    return reinterpret_cast<Fn>(vt[3])(clk, freq); // +0x18
+}
+
+inline HRESULT clockGetPosition(void* clk, uint64_t* pos, uint64_t* qpc) {
+    auto** vt = *reinterpret_cast<void***>(clk);
+    using Fn = HRESULT(__stdcall*)(void*, uint64_t*, uint64_t*);
+    return reinterpret_cast<Fn>(vt[4])(clk, pos, qpc); // +0x20
+}
+
+inline void clearDsCursors(uint8_t* self) {
+    *reinterpret_cast<uint64_t*>(self + 0x168) = 0; // position_us
+    *reinterpret_cast<uint32_t*>(self + 0x17c) = 0; // write_cursor
+    *reinterpret_cast<uint32_t*>(self + 0x180) = 0; // play_cursor
+    *reinterpret_cast<uint32_t*>(self + 0x184) = 0; // write_cursor_snapshot
+    *reinterpret_cast<uint32_t*>(self + 0x188) = 0; // last_play_cursor
+    *reinterpret_cast<uint32_t*>(self + 0x18c) = 0; // last_write_cursor
+    *reinterpret_cast<uint64_t*>(self + 0x198) = 0; // wrap_count
+    *reinterpret_cast<uint64_t*>(self + 0x1a0) = 0;
+    *reinterpret_cast<uint64_t*>(self + 0x1a8) = 0; // free_bytes
+    *reinterpret_cast<uint64_t*>(self + 0x1b0) = 0; // write_total
+    *reinterpret_cast<uint64_t*>(self + 0x1b8) = 0; // scaled_written
+    *reinterpret_cast<uint64_t*>(self + 0x1c0) = 0; // total_played_bytes
+}
+
+// --- Hook trampolines & detours ---
+using StreamSeekFn      = void (*)(void* self, double sec);
+using StreamCheckSeekFn = void (*)(void* self, void* outFlag, void* outMs);
+using DsResetFn         = int (*)(void* self);
+using DsWaitPlayFn      = int (*)(void* self);
+using DsWriteFn         = int (*)(void* self, const void* data, int size, double speed);
+using WasapiResetFn     = int (*)(void* self);
+using WasapiGetPosFn    = uint64_t (*)(void* self);
+
+StreamSeekFn      g_origStreamSeek      = nullptr;
+StreamCheckSeekFn g_origStreamCheckSeek = nullptr;
+DsResetFn         g_origDsReset         = nullptr;
+DsWaitPlayFn      g_origDsWaitPlay      = nullptr;
+DsWriteFn         g_origDsWrite         = nullptr;
+WasapiResetFn     g_origWasapiReset     = nullptr;
+WasapiGetPosFn    g_origWasapiGetPos    = nullptr;
+
+void hookStreamSeek(void* self, double sec) {
+    syncBytePatches();
+    if (!isLyricTimingEnabled()) {
+        g_origStreamSeek(self, sec);
+        return;
+    }
+    g_seekStartTick.store(GetTickCount64(), std::memory_order_release);
+    g_seekInProgress.store(1, std::memory_order_release);
+    g_origStreamSeek(self, sec);
+    // Only keep the gate armed if AudioStream::Seek actually scheduled a decoder seek.
+    auto* bytes = static_cast<uint8_t*>(self);
+    if (*reinterpret_cast<int32_t*>(bytes + 0x40) != 1) {
+        g_seekInProgress.store(0, std::memory_order_release);
+    }
+    if (g_shared) InterlockedIncrement(&g_shared->seekCount);
+}
+
+void hookStreamCheckSeek(void* self, void* outFlag, void* outMs) {
+    if (g_bytePatchesDirty.load(std::memory_order_acquire) ||
+        isLyricTimingEnabled() != g_bytePatchesDesired.load(std::memory_order_acquire)) {
+        syncBytePatches();
+    }
+    auto* bytes = static_cast<uint8_t*>(self);
+    bool hadSeek = (*reinterpret_cast<int32_t*>(bytes + 0x40) == 1);
+    g_origStreamCheckSeek(self, outFlag, outMs);
+    if (hadSeek) {
+        g_seekInProgress.store(0, std::memory_order_release);
+    }
+}
+
+int hookDsReset(void* self) {
+    if (!isLyricTimingEnabled()) {
+        return g_origDsReset(self);
+    }
+    auto* bytes = static_cast<uint8_t*>(self);
+    EnterCriticalSection(&g_dsLock);
+    void* dsb = *reinterpret_cast<void**>(bytes + 0x148);
+    bool wasPlaying = false;
+    if (dsb) {
+        DWORD status = 0;
+        if (SUCCEEDED(dsbGetStatus(dsb, &status)) && (status & 1u)) {
+            wasPlaying = true;
+            dsbStop(dsb);
+        }
+    }
+    int ret = g_origDsReset(self);
+    clearDsCursors(bytes);
+    if (wasPlaying) {
+        g_dsWasPlaying.store(1, std::memory_order_release);
+        g_dsNeedsRestart.store(1, std::memory_order_release);
+    } else {
+        g_dsWasPlaying.store(0, std::memory_order_release);
+        g_dsNeedsRestart.store(0, std::memory_order_release);
+    }
+    LeaveCriticalSection(&g_dsLock);
+    if (g_shared) InterlockedIncrement(&g_shared->dsResetCount);
+    return ret;
+}
+
+int hookDsWaitPlay(void* self) {
+    if (isLyricTimingEnabled() && g_dsNeedsRestart.load(std::memory_order_acquire)) {
+        // Buffer is intentionally stopped and empty while waiting for the first post-seek write.
+        return 0;
+    }
+    return g_origDsWaitPlay(self);
+}
+
+int hookDsWrite(void* self, const void* data, int size, double speed) {
+    if (!isLyricTimingEnabled()) {
+        return g_origDsWrite(self, data, size, speed);
+    }
+    // Discard any stale pre-seek PCM buffer still held by the device thread during an active seek.
+    if (g_seekInProgress.load(std::memory_order_acquire)) {
+        uint64_t elapsed = GetTickCount64() - g_seekStartTick.load(std::memory_order_acquire);
+        if (elapsed < 1500) {
+            if (g_shared) InterlockedIncrement(&g_shared->staleDropCount);
+            return 0;
+        }
+        g_seekInProgress.store(0, std::memory_order_release);
+    }
+
+    auto* bytes = static_cast<uint8_t*>(self);
+    EnterCriticalSection(&g_dsLock);
+    int ret = 0;
+    if (g_dsNeedsRestart.load(std::memory_order_acquire)) {
+        void* dsb = *reinterpret_cast<void**>(bytes + 0x148);
+        clearDsCursors(bytes);
+        if (dsb) dsbSetCurrentPosition(dsb, 0);
+        ret = g_origDsWrite(self, data, size, speed);
+        int devState = *reinterpret_cast<int32_t*>(bytes + 0xd8);
+        if (dsb && g_dsWasPlaying.load(std::memory_order_acquire) && devState != 2 && devState != 3) {
+            dsbPlayLooping(dsb);
+        }
+        g_dsWasPlaying.store(0, std::memory_order_release);
+        g_dsNeedsRestart.store(0, std::memory_order_release);
+    } else {
+        ret = g_origDsWrite(self, data, size, speed);
+    }
+    LeaveCriticalSection(&g_dsLock);
+    return ret;
+}
+
+int hookWasapiReset(void* self) {
+    int ret = g_origWasapiReset(self);
+    if (isLyricTimingEnabled()) {
+        auto* bytes = static_cast<uint8_t*>(self);
+        *reinterpret_cast<uint64_t*>(bytes + 0x1b8) = 0; // position_us (missed by stock Reset)
+        *reinterpret_cast<uint64_t*>(bytes + 0x1c0) = 0; // bytes_written
+        if (g_shared) InterlockedIncrement(&g_shared->wasapiResetCount);
+    }
+    return ret;
+}
+
+uint64_t hookWasapiGetPos(void* self) {
+    if (!isLyricTimingEnabled()) {
+        return g_origWasapiGetPos(self);
+    }
+    auto* bytes = static_cast<uint8_t*>(self);
+    auto** vt = *reinterpret_cast<void***>(self);
+    using GetStateFn = int (*)(void*);
+    int st = reinterpret_cast<GetStateFn>(vt[0xb0 / sizeof(void*)])(self);
+    if (st == 3) return 0; // Stopped.
+
+    void* clk = *reinterpret_cast<void**>(bytes + 0x178);
+    if (clk) {
+        uint64_t freq = 0;
+        uint64_t pos = 0;
+        if (SUCCEEDED(clockGetFrequency(clk, &freq)) && freq > 0 &&
+            SUCCEEDED(clockGetPosition(clk, &pos, nullptr))) {
+            if (g_shared) InterlockedIncrement(&g_shared->wasapiPosCount);
+            return static_cast<uint64_t>((static_cast<unsigned __int128>(pos) * 1000000ULL) / freq);
+        }
+    }
+    return g_origWasapiGetPos(self);
+}
+
+using LogMultiFn = void (*)(void* controller, const void* batch);
+using SubmitHintFn = void (*)(void* manager, const void* hint);
+using BiOnUploadFn = int (*)(void* self, const char* url, const char** files, int count, int* outFailed);
+using ApmReportPerfFn = int (*)(void* inst, const char* data, int len);
+using ApmTriggerFn = int (*)(void* inst);
+using CooperLoadSdkFn = int (*)(void* self);
+using P2PCheckCpuFn = bool (*)(void* self);
+
+LogMultiFn g_origLogMulti = nullptr;
+SubmitHintFn g_origSubmitHint = nullptr;
+BiOnUploadFn g_origBiOnUpload = nullptr;
+ApmReportPerfFn g_origApmReportPerf = nullptr;
+ApmTriggerFn g_origApmTrigger = nullptr;
+CooperLoadSdkFn g_origCooperLoadSdk = nullptr;
+P2PCheckCpuFn g_origP2PCheckCpu = nullptr;
+
+void hookLogMulti(void* controller, const void* batch) {
+    // The caller owns the batch. Drop it before the SDK can queue it.
+    if (isFeatureEnabled(BlockTelemetry)) {
+        InterlockedIncrement(&g_shared->biBlockedCount);
+        return;
+    }
+    g_origLogMulti(controller, batch);
+}
+
+int hookBiOnUpload(void* self, const char* url, const char** files, int count, int* outFailed) {
+    // Returning 0 tells the logging SDK no files failed so old queued batches are dropped instead of retried.
+    if (isFeatureEnabled(BlockTelemetry)) {
+        InterlockedIncrement(&g_shared->biUploadBlockedCount);
+        return 0;
+    }
+    return g_origBiOnUpload(self, url, files, count, outFailed);
+}
+
+int hookApmReportPerf(void* inst, const char* data, int len) {
+    if (isFeatureEnabled(BlockTelemetry)) {
+        InterlockedIncrement(&g_shared->apmBlockedCount);
+        return 0;
+    }
+    return g_origApmReportPerf(inst, data, len);
+}
+
+int hookApmTrigger(void* inst) {
+    if (isFeatureEnabled(BlockTelemetry)) {
+        InterlockedIncrement(&g_shared->apmBlockedCount);
+        return 0;
+    }
+    return g_origApmTrigger(inst);
+}
+
+void hookSubmitHint(void* manager, const void* hint) {
+    if (hint) {
+        // Bridge enum: 0=together_invite, 1=VIP_increase, 2=daysong_notify, 3=feature_notify, 4=immersive_push_notify.
+        int32_t type;
+        memcpy(&type, hint, sizeof(type));
+        if (type == 1 && isFeatureEnabled(BlockPromoPopups)) {
+            InterlockedIncrement(&g_shared->vipBlockedCount);
+            return;
+        }
+        if ((type == 2 || type == 3 || type == 4) && isFeatureEnabled(BlockPushToasts)) {
+            InterlockedIncrement(&g_shared->pushBlockedCount);
+            return;
+        }
+    }
+    g_origSubmitHint(manager, hint);
+}
+
+int hookCooperLoadSdk(void* self) {
+    // Returning -1 matches the missing-DLL path so the partner promo SDK never loads.
+    if (isFeatureEnabled(BlockPromoPopups)) {
+        InterlockedIncrement(&g_shared->cooperBlockedCount);
+        return -1;
+    }
+    return g_origCooperLoadSdk(self);
+}
+
+bool hookP2PCheckCpu(void* self) {
+    // Returning false makes P2P init skip the P2P SDK cleanly and stream from CDN.
+    if (isFeatureEnabled(BlockP2P)) {
+        InterlockedIncrement(&g_shared->p2pBlockedCount);
+        return false;
+    }
+    return g_origP2PCheckCpu(self);
+}
+
+bool patchIatEntry(HMODULE mod, const char* funcName, void* hookFn, void** outOrig) {
+    auto* base = reinterpret_cast<uint8_t*>(mod);
+    auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(base);
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return false;
+    auto* nt = reinterpret_cast<IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE) return false;
+    auto& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    if (!dir.VirtualAddress || !dir.Size) return false;
+
+    auto* desc = reinterpret_cast<IMAGE_IMPORT_DESCRIPTOR*>(base + dir.VirtualAddress);
+    for (; desc->Name; ++desc) {
+        if (!desc->OriginalFirstThunk || !desc->FirstThunk) continue;
+        auto* ilt = reinterpret_cast<IMAGE_THUNK_DATA64*>(base + desc->OriginalFirstThunk);
+        auto* iat = reinterpret_cast<IMAGE_THUNK_DATA64*>(base + desc->FirstThunk);
+        for (; ilt->u1.AddressOfData; ++ilt, ++iat) {
+            if (IMAGE_SNAP_BY_ORDINAL64(ilt->u1.Ordinal)) continue;
+            auto* byName = reinterpret_cast<IMAGE_IMPORT_BY_NAME*>(base + ilt->u1.AddressOfData);
+            if (strcmp(byName->Name, funcName) != 0) continue;
+            DWORD oldProt = 0;
+            if (!VirtualProtect(&iat->u1.Function, sizeof(void*), PAGE_READWRITE, &oldProt)) return false;
+            *outOrig = reinterpret_cast<void*>(iat->u1.Function);
+            InterlockedExchangePointer(reinterpret_cast<PVOID volatile*>(&iat->u1.Function), hookFn);
+            VirtualProtect(&iat->u1.Function, sizeof(void*), oldProt, &oldProt);
+            return true;
+        }
+    }
+    return false;
+}
+
+uint32_t installCleanupHooks(HMODULE mod, const uint8_t* textBase, size_t textSize) {
+    uint32_t mask = 0;
+    if (uint8_t* addr = scanUniquePattern(
+            textBase, textSize,
+            "48 89 54 24 10 48 89 4c 24 08 48 81 ec 68 04 00 00 48 8b 05 ?? ?? ?? ??")) {
+        if (installDetour(addr, reinterpret_cast<void*>(&hookLogMulti), 17, reinterpret_cast<void**>(&g_origLogMulti))) {
+            mask |= PatchBiReports;
+        }
+    }
+    if (uint8_t* addr = scanUniquePattern(
+            textBase, textSize,
+            "44 89 4c 24 20 4c 89 44 24 18 48 89 54 24 10 48 89 4c 24 08 48 81 ec b8 05 00 00")) {
+        if (installDetour(addr, reinterpret_cast<void*>(&hookBiOnUpload), 15, reinterpret_cast<void**>(&g_origBiOnUpload))) {
+            mask |= PatchBiUploads;
+        }
+    }
+    if (uint8_t* addr = scanUniquePattern(
+            textBase, textSize,
+            "48 89 54 24 10 48 89 4c 24 08 55 57 48 81 ec c8 03 00 00 48 8d 6c 24 20 48 8d 7c 24 20 "
+            "b9 8a 00 00 00 b8 cc cc cc cc f3 ab 48 8b 8c 24 e8 03 00 00 c7 85 64 03 00 00 00 00 00 00 "
+            "48 8d 0d ?? ?? ?? ?? e8 ?? ?? ?? ?? 48 83 3d ?? ?? ?? ?? 00")) {
+        if (installDetour(addr, reinterpret_cast<void*>(&hookSubmitHint), 19, reinterpret_cast<void**>(&g_origSubmitHint))) {
+            mask |= PatchSubmitHint;
+        }
+    }
+    if (patchIatEntry(mod, "apm_report_network_perf",
+                      reinterpret_cast<void*>(&hookApmReportPerf),
+                      reinterpret_cast<void**>(&g_origApmReportPerf))) {
+        mask |= PatchApmReport;
+    }
+    if (patchIatEntry(mod, "apm_trigger_report_data",
+                      reinterpret_cast<void*>(&hookApmTrigger),
+                      reinterpret_cast<void**>(&g_origApmTrigger))) {
+        mask |= PatchApmTrigger;
+    }
+    if (uint8_t* addr = scanUniquePattern(
+            textBase, textSize,
+            "48 89 5c 24 10 48 89 74 24 18 48 89 7c 24 20 55 48 8d ac 24 60 ff ff ff "
+            "48 81 ec a0 01 00 00 48 8b 05 ?? ?? ?? ?? 48 33 c4 48 89 85 90 00 00 00 "
+            "48 8b d9 33 f6 89 74 24 20 40 38 71 10 74 07 33 c0")) {
+        if (installDetour(addr, reinterpret_cast<void*>(&hookCooperLoadSdk), 15, reinterpret_cast<void**>(&g_origCooperLoadSdk))) {
+            mask |= PatchCooper360;
+        }
+    }
+    if (uint8_t* addr = scanUniquePattern(
+            textBase, textSize,
+            "48 89 4c 24 08 55 57 48 81 ec 08 01 00 00 48 8d 6c 24 20 "
+            "48 8d 0d ?? ?? ?? ?? e8 ?? ?? ?? ?? e8 ?? ?? ?? ?? "
+            "89 45 04 83 7d 04 04 7d 04 32 c0 eb 02 b0 01")) {
+        if (installDetour(addr, reinterpret_cast<void*>(&hookP2PCheckCpu), 14, reinterpret_cast<void**>(&g_origP2PCheckCpu))) {
+            mask |= PatchP2P;
+        }
+    }
+    return mask;
+}
+
+// Find the host module by its audio engine signature.
+bool tryInstallInModule(HMODULE mod) {
+    const uint8_t* textBase = nullptr;
+    size_t textSize = 0;
+    if (!getModuleTextSection(mod, textBase, textSize) || textSize < 4 * 1024 * 1024) {
+        return false;
+    }
+
+    // Anchor on the unique double-/1000.0 site in AudioDecoder::ReadFrame.
+    uint8_t* readFrameSite = scanUniquePattern(
+        textBase, textSize,
+        "48 8b 85 ?? ?? 00 00 f2 0f 10 80 88 00 00 00 f2 0f 5e 05 ?? ?? ?? ?? f2 0f 11 85 ?? ?? 00 00 48 8b 85 ?? ?? 00 00 48 63 40 60");
+    if (!readFrameSite) return false;
+
+    uint32_t mask = 0;
+
+    // 1. Patch AudioDecoder::ReadFrame double / 1000.0 (8-byte DIVSD at +15 -> NOP).
+    g_patchReadFrameDiv.addr = readFrameSite + 15;
+    g_patchReadFrameDiv.len = 8;
+    memcpy(g_patchReadFrameDiv.orig, g_patchReadFrameDiv.addr, 8);
+    memset(g_patchReadFrameDiv.patched, 0x90, 8);
+
+    // 2. Patch AudioStream::DecodeLoop field_0x68 JE (2-byte JE at +17 -> NOP).
+    if (uint8_t* decodeLoopSite = scanUniquePattern(
+            textBase, textSize,
+            "83 78 6c 00 74 ?? 48 8b 85 ?? ?? 00 00 83 78 68 00 74 ?? 48 8b 85 ?? ?? 00 00 48 83 c0 30 48 8b c8 e8 ?? ?? ?? ?? 48 8b c8 e8 ?? ?? ?? ?? f2 0f 11 85")) {
+        g_patchDecodeLoopPts.addr = decodeLoopSite + 17;
+        g_patchDecodeLoopPts.len = 2;
+        memcpy(g_patchDecodeLoopPts.orig, g_patchDecodeLoopPts.addr, 2);
+        memset(g_patchDecodeLoopPts.patched, 0x90, 2);
+    }
+
+    // 3. Hook AudioStream::Seek (20-byte clean prologue).
+    if (uint8_t* addr = scanUniquePattern(
+            textBase, textSize,
+            "f2 0f 11 4c 24 10 48 89 4c 24 08 55 57 48 81 ec 28 01 00 00 48 8d 6c 24 20 48 8d 0d ?? ?? ?? ?? e8 ?? ?? ?? ?? 48 8b 85 20 01 00 00 48 83 c0 38 48 8b c8 e8")) {
+        if (installDetour(addr, reinterpret_cast<void*>(&hookStreamSeek), 20, reinterpret_cast<void**>(&g_origStreamSeek))) {
+            mask |= PatchStreamSeek;
+        }
+    }
+
+    // 4. Hook AudioStream::CheckSeek (15-byte clean prologue).
+    if (uint8_t* addr = scanUniquePattern(
+            textBase, textSize,
+            "4c 89 44 24 18 48 89 54 24 10 48 89 4c 24 08 55 57 48 81 ec 08 01 00 00 48 8d 6c 24 20 48 8d 0d ?? ?? ?? ?? e8 ?? ?? ?? ?? 48 8b 85 00 01 00 00 83 78 40 01 0f 85")) {
+        if (installDetour(addr, reinterpret_cast<void*>(&hookStreamCheckSeek), 15, reinterpret_cast<void**>(&g_origStreamCheckSeek))) {
+            mask |= PatchStreamCheck;
+        }
+    }
+
+    // 5. Hook DirectSound::Reset (14-byte clean prologue).
+    if (uint8_t* addr = scanUniquePattern(
+            textBase, textSize,
+            "48 89 4c 24 08 55 57 48 81 ec 78 02 00 00 48 8d 6c 24 20 c7 85 24 02 00 00 00 00 00 00 48 8d 0d ?? ?? ?? ?? e8 ?? ?? ?? ?? 48 8b 85 70 02 00 00 48 c7 80 68 01 00 00 00 00 00 00")) {
+        if (installDetour(addr, reinterpret_cast<void*>(&hookDsReset), 14, reinterpret_cast<void**>(&g_origDsReset))) {
+            mask |= PatchDsReset;
+        }
+    }
+
+    // 6. Hook DirectSound::WaitPlay (14-byte clean prologue).
+    if (uint8_t* addr = scanUniquePattern(
+            textBase, textSize,
+            "48 89 4c 24 08 55 57 48 81 ec b8 03 00 00 48 8d 6c 24 20 48 8d 7c 24 20 b9 86 00 00 00 b8 cc cc cc cc f3 ab 48 8b 8c 24 d8 03 00 00 c7 85 64 03 00 00 00 00 00 00 48 8d 0d ?? ?? ?? ?? e8 ?? ?? ?? ?? 48 8b 85 b0 03 00 00 48 83 b8 48 01 00 00 00")) {
+        if (installDetour(addr, reinterpret_cast<void*>(&hookDsWaitPlay), 14, reinterpret_cast<void**>(&g_origDsWaitPlay))) {
+            mask |= PatchDsWaitPlay;
+        }
+    }
+
+    // 7. Hook DirectSound::Write (16-byte clean prologue).
+    if (uint8_t* addr = scanUniquePattern(
+            textBase, textSize,
+            "f2 0f 11 5c 24 20 44 89 44 24 18 48 89 54 24 10 48 89 4c 24 08 55 57 48 81 ec 08 01 00 00 48 8d 6c 24 20 48 8d 0d ?? ?? ?? ?? e8 ?? ?? ?? ?? f2 0f 10 9d 18 01 00 00 44 8b 85 10 01 00 00 48 8b 95 08 01 00 00 48 8b 8d 00 01 00 00 e8")) {
+        if (installDetour(addr, reinterpret_cast<void*>(&hookDsWrite), 16, reinterpret_cast<void**>(&g_origDsWrite))) {
+            mask |= PatchDsWrite;
+        }
+    }
+
+    // 8. Hook Wasapi::Reset (14-byte clean prologue).
+    if (uint8_t* addr = scanUniquePattern(
+            textBase, textSize,
+            "48 89 4c 24 08 55 57 48 81 ec f8 00 00 00 48 8d 6c 24 20 48 8d 0d ?? ?? ?? ?? e8 ?? ?? ?? ?? 48 8b 85 f0 00 00 00 48 8b 00 48 8b 8d f0 00 00 00 ff 90 b0 00 00 00 83 f8 02 75 ?? 48 8b 85 f0 00 00 00 48 05 68 01 00 00")) {
+        if (installDetour(addr, reinterpret_cast<void*>(&hookWasapiReset), 14, reinterpret_cast<void**>(&g_origWasapiReset))) {
+            mask |= PatchWasapiReset;
+        }
+    }
+
+    // 9. Hook Wasapi::GetPosition (14-byte clean prologue).
+    if (uint8_t* addr = scanUniquePattern(
+            textBase, textSize,
+            "48 89 4c 24 08 55 57 48 81 ec e8 00 00 00 48 8d 6c 24 20 48 8d 0d ?? ?? ?? ?? e8 ?? ?? ?? ?? 48 8b 85 e0 00 00 00 48 8b 00 48 8b 8d e0 00 00 00 ff 90 b0 00 00 00 83 f8 03 75 04 33 c0 eb 0e 48 8b 85 e0 00 00 00 48 8b 80 b8 01 00 00")) {
+        if (installDetour(addr, reinterpret_cast<void*>(&hookWasapiGetPos), 14, reinterpret_cast<void**>(&g_origWasapiGetPos))) {
+            mask |= PatchWasapiGetPos;
+        }
+    }
+
+    mask |= installCleanupHooks(mod, textBase, textSize);
+    EnterCriticalSection(&g_patchLock);
+    g_basePatchMask = mask;
+    g_installMaskReady = true;
+    LeaveCriticalSection(&g_patchLock);
+    syncBytePatches();
+    if (g_shared) {
+        InterlockedExchange(&g_shared->mainReady, 1);
+    }
+    return true;
+}
+
+bool scanProcessModulesAndInstall() {
+    wchar_t exePath[MAX_PATH] = {};
+    DWORD exeLen = GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+    if (exeLen == 0 || exeLen >= MAX_PATH) return false;
+    wchar_t* slash = wcsrchr(exePath, L'\\');
+    if (!slash) return false;
+    size_t dirLen = static_cast<size_t>(slash - exePath + 1);
+
+    HMODULE mods[512];
+    DWORD needed = 0;
+    if (!EnumProcessModules(GetCurrentProcess(), mods, sizeof(mods), &needed)) return false;
+    DWORD count = needed / sizeof(HMODULE);
+    if (count > 512) count = 512;
+
+    for (DWORD i = 0; i < count; ++i) {
+        wchar_t modPath[MAX_PATH] = {};
+        if (!GetModuleFileNameW(mods[i], modPath, MAX_PATH)) continue;
+        if (_wcsnicmp(modPath, exePath, dirLen) != 0) continue;
+        if (tryInstallInModule(mods[i])) return true;
+    }
+    return false;
+}
+
+DWORD WINAPI lateInstallThread(LPVOID) {
+    for (int i = 0; i < 200; ++i) {
+        if (scanProcessModulesAndInstall()) return 0;
+        Sleep(50);
+    }
+    return 0;
+}
+
+char* __cdecl apiControl(void** args) {
+    EnterCriticalSection(&g_apiLock);
+    const char* cmd = (args && args[0]) ? static_cast<const char*>(args[0]) : "status";
+    if (g_shared) {
+        if (strncmp(cmd, "set:", 4) == 0 && cmd[4] != '\0') {
+            char* end = nullptr;
+            long parsed = strtol(cmd + 4, &end, 10);
+            if (end && *end == '\0' && parsed >= 0 && parsed <= static_cast<long>(kFeatureMask)) {
+                LONG nextDisabled = static_cast<LONG>(parsed);
+                InterlockedExchange(&g_shared->disabledFeatures, nextDisabled);
+                savePersistedDisabled(nextDisabled);
+            }
+        }
+        const LONG disabled = sharedValue(g_shared->disabledFeatures);
+        snprintf(
+            g_retBuf, sizeof(g_retBuf),
+            "{\"ok\":true,\"mainReady\":%s,\"fixLyricTiming\":%s,\"patches\":%ld,\"seeks\":%ld,"
+            "\"dsResets\":%ld,\"staleDrops\":%ld,\"wasapiResets\":%ld,\"wasapiPos\":%ld,"
+            "\"blockTelemetry\":%s,\"blockPromoPopups\":%s,\"blockPushToasts\":%s,\"blockP2P\":%s,"
+            "\"biBlockedCount\":%ld,\"biUploadBlockedCount\":%ld,\"apmBlockedCount\":%ld,"
+            "\"vipBlockedCount\":%ld,\"pushBlockedCount\":%ld,\"cooperBlockedCount\":%ld,\"p2pBlockedCount\":%ld}",
+            sharedValue(g_shared->mainReady) ? "true" : "false",
+            (disabled & FixLyricTiming) ? "false" : "true",
+            sharedValue(g_shared->patchMask),
+            sharedValue(g_shared->seekCount),
+            sharedValue(g_shared->dsResetCount),
+            sharedValue(g_shared->staleDropCount),
+            sharedValue(g_shared->wasapiResetCount),
+            sharedValue(g_shared->wasapiPosCount),
+            (disabled & BlockTelemetry) ? "false" : "true",
+            (disabled & BlockPromoPopups) ? "false" : "true",
+            (disabled & BlockPushToasts) ? "false" : "true",
+            (disabled & BlockP2P) ? "false" : "true",
+            sharedValue(g_shared->biBlockedCount),
+            sharedValue(g_shared->biUploadBlockedCount),
+            sharedValue(g_shared->apmBlockedCount),
+            sharedValue(g_shared->vipBlockedCount),
+            sharedValue(g_shared->pushBlockedCount),
+            sharedValue(g_shared->cooperBlockedCount),
+            sharedValue(g_shared->p2pBlockedCount));
+    } else {
+        snprintf(g_retBuf, sizeof(g_retBuf), "{\"ok\":false}");
+    }
+    LeaveCriticalSection(&g_apiLock);
+    return g_retBuf;
+}
+
+const NativeApiType kCtlArgs[1] = {ApiString};
+
+} // namespace
+
+BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID) {
+    if (reason == DLL_PROCESS_ATTACH) {
+        DisableThreadLibraryCalls(hinst);
+        InitializeCriticalSection(&g_apiLock);
+        InitializeCriticalSection(&g_patchLock);
+        InitializeCriticalSection(&g_dsLock);
+    }
+    return TRUE;
+}
+
+extern "C" __declspec(dllexport) int __cdecl BetterNCMPluginMain(PluginAPI* api) {
+    if (!api) return -1;
+    if (!initSharedState()) return -1;
+
+    if (api->processType == ProcMain) {
+        if (!scanProcessModulesAndInstall()) {
+            HANDLE th = CreateThread(nullptr, 0, lateInstallThread, nullptr, 0, nullptr);
+            if (th) CloseHandle(th);
+        }
+    } else if (api->processType == ProcRenderer && api->addNativeAPI) {
+        api->addNativeAPI(kCtlArgs, 1, "ncm_tweaks.control", &apiControl);
+    }
+    return 0;
+}
