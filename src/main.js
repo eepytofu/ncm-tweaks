@@ -17,11 +17,18 @@
     var api = {
         version: settings.version,
         fixLyricTiming: settings.value("fixLyricTiming"),
+        blockTelemetry: settings.value("blockTelemetry"),
         blockPromoPopups: settings.value("blockPromoPopups"),
+        optimizePerf: settings.value("optimizePerf"),
+        optimizeStorage: settings.value("optimizeStorage"),
+        hideFollowRedDot: settings.value("cleanSidebar") && settings.value("hideSidebarFollowing"),
         _hijackMain: false,
         _hijackMini: false,
         _cashierBlocked: 0,
         _sendVipBlocked: 0,
+        _dawnSkipped: false,
+        _appLogSuppressed: 0,
+        _reqCachePruned: 0,
         settings: settings.get,
         update: function (patch) {
             settings.update(patch);
@@ -36,6 +43,9 @@
                 hijackMini: api._hijackMini,
                 cashierBlocked: api._cashierBlocked,
                 sendVipBlocked: api._sendVipBlocked,
+                dawnSkipped: api._dawnSkipped,
+                appLogSuppressed: api._appLogSuppressed,
+                reqCachePruned: api._reqCachePruned,
                 native: native,
                 telemetry: telemetry.stats(native)
             };
@@ -45,7 +55,11 @@
 
     settings.onChange(function (next) {
         api.fixLyricTiming = !!next.fixLyricTiming;
+        api.blockTelemetry = !!next.blockTelemetry;
         api.blockPromoPopups = !!next.blockPromoPopups;
+        api.optimizePerf = !!next.optimizePerf;
+        api.optimizeStorage = !!next.optimizeStorage;
+        api.hideFollowRedDot = !!(next.cleanSidebar && next.hideSidebarFollowing);
         ui.apply(next);
     });
 

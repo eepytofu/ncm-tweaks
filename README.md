@@ -2,12 +2,14 @@
 
 English | [简体中文](README.zh-CN.md)
 
-A [BetterNCM 1.3.4](https://github.com/std-microblock/chromatic/releases/tag/1.3.4) plugin for NetEase Cloud Music 3.x on Windows that fixes lyric timing, blocks telemetry, promo popups, and P2P upload, and cleans up the desktop interface.
+A [BetterNCM 1.3.4](https://github.com/std-microblock/chromatic/releases/tag/1.3.4) plugin for NetEase Cloud Music 3.x on Windows that fixes lyric timing, cuts idle CPU, memory, and disk bloat, blocks telemetry, promo popups, and P2P upload, and cleans up the desktop interface.
 
 ## What it does
 
 - Keeps lyrics in sync during playback, after seeking, and after reopening the app (live-verified on DirectSound; WASAPI timing hooks are also included but not yet live-verified).
-- Blocks web trackers, desktop usage logs, and network performance reporting.
+- Cuts idle CPU/GPU wakeups and startup overhead by pausing hidden animations, restoring Chromium window occlusion throttling, deferring Now Playing until first open, trimming list/lyric work, and muting verbose debug log writes.
+- Switches local databases to SQLite WAL mode and caps the local API request cache so database size stays small instead of growing to hundreds of megabytes.
+- Blocks web trackers, exposure observers, desktop usage logs, and network performance reporting.
 - Stops desktop VIP popups, automatic in-app offers, and 360 promos without affecting manual VIP checkout.
 - Drops desktop push toasts (daily song, feature, and immersive notifications) while keeping Listen Together invites.
 - Disables the Xunlei P2P background proxy on next launch so audio streams directly instead of using your upload bandwidth.
@@ -37,7 +39,7 @@ If `g++` is not in `PATH`, pass `-Gxx "path\to\g++.exe"` or set `$env:GXX`.
 
 3. Launch NetEase Cloud Music and open BetterNCM -> NCM Tweaks to configure options.
 
-Changing "Disable P2P upload" takes effect on the next launch.
+Changing "Disable P2P upload", window occlusion throttling, or SQLite WAL mode takes effect on the next launch.
 
 ## License
 

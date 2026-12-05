@@ -2,7 +2,7 @@
     // Persistent settings store and bridge to the native plugin.
     var NS = (root.NcmTweaks = root.NcmTweaks || {});
     var STORAGE_KEY = "ncm-tweaks:settings";
-    var VERSION = "0.3.0";
+    var VERSION = "0.4.0";
 
     var DEFAULT_LANG = (root.navigator && /^zh/i.test(root.navigator.language || "")) ? "zh" : "en";
 
@@ -10,6 +10,8 @@
         lang: DEFAULT_LANG,
         fixLyricTiming: true,
         blockP2P: true,
+        optimizePerf: true,
+        optimizeStorage: true,
         blockTelemetry: true,
         blockPromoPopups: true,
         blockPushToasts: true,
@@ -83,7 +85,9 @@
             (state.blockTelemetry ? 0 : 2) |
             (state.blockPromoPopups ? 0 : 4) |
             (state.blockPushToasts ? 0 : 8) |
-            (state.blockP2P ? 0 : 16);
+            (state.blockP2P ? 0 : 16) |
+            (state.optimizePerf ? 0 : 32) |
+            (state.optimizeStorage ? 0 : 64);
         return callNative("set:" + disabled);
     }
 

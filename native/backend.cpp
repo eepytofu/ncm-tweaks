@@ -59,6 +59,11 @@ enum PatchBit : uint32_t {
     PatchApmTrigger     = 1u << 13,
     PatchCooper360      = 1u << 14,
     PatchP2P            = 1u << 15,
+    PatchWinOcclusion   = 1u << 16,
+    PatchPerfMonitor    = 1u << 17,
+    PatchApmInit        = 1u << 18,
+    PatchSqlOpen        = 1u << 19,
+    PatchWebDbOpen      = 1u << 20,
 };
 
 enum FeatureBit : LONG {
@@ -67,9 +72,11 @@ enum FeatureBit : LONG {
     BlockPromoPopups = 1 << 2,
     BlockPushToasts  = 1 << 3,
     BlockP2P         = 1 << 4,
+    OptimizePerf     = 1 << 5,
+    OptimizeStorage  = 1 << 6,
 };
 
-constexpr DWORD kFeatureMask = 0x1Fu;
+constexpr DWORD kFeatureMask = 0x7Fu;
 
 struct SharedState {
     // Protected during first creation by kInitMutexName; zero-filled until seeded.
@@ -89,6 +96,10 @@ struct SharedState {
     volatile LONG pushBlockedCount;
     volatile LONG cooperBlockedCount;
     volatile LONG p2pBlockedCount;
+    volatile LONG perfMonBlockedCount;
+    volatile LONG apmInitBlockedCount;
+    volatile LONG sqlWalCount;
+    volatile LONG webDbWalCount;
 };
 
 SharedState* g_shared = nullptr;
@@ -96,7 +107,7 @@ HANDLE g_mapHandle = nullptr;
 CRITICAL_SECTION g_apiLock;
 CRITICAL_SECTION g_patchLock;
 CRITICAL_SECTION g_dsLock;
-char g_retBuf[512];
+char g_retBuf[1024];
 
 // Byte-patch state (applied/restored dynamically when fixLyricTiming toggles).
 struct BytePatch {
@@ -544,6 +555,12 @@ using ApmReportPerfFn = int (*)(void* inst, const char* data, int len);
 using ApmTriggerFn = int (*)(void* inst);
 using CooperLoadSdkFn = int (*)(void* self);
 using P2PCheckCpuFn = bool (*)(void* self);
+using PerfMonInitFn = void (*)(void* self);
+using ApmWrapperInitFn = void (*)(void* self);
+using SqlOpenInternalFn = bool (*)(void* self, const void* path, int retry);
+using SqlExecTimeoutFn = bool (*)(void* self, const char* sql, int timeoutMs);
+using WebDbOpenFn = void (*)(void* self, const void* path);
+using SqliteExecFn = int (*)(void* db, const char* sql, void* cb, void* arg, char** errMsg);
 
 LogMultiFn g_origLogMulti = nullptr;
 SubmitHintFn g_origSubmitHint = nullptr;
@@ -552,6 +569,15 @@ ApmReportPerfFn g_origApmReportPerf = nullptr;
 ApmTriggerFn g_origApmTrigger = nullptr;
 CooperLoadSdkFn g_origCooperLoadSdk = nullptr;
 P2PCheckCpuFn g_origP2PCheckCpu = nullptr;
+PerfMonInitFn g_origPerfMonInit = nullptr;
+ApmWrapperInitFn g_origApmWrapperInit = nullptr;
+SqlOpenInternalFn g_origSqlOpenInternal = nullptr;
+SqlExecTimeoutFn g_sqlExecTimeout = nullptr;
+WebDbOpenFn g_origWebDbOpen = nullptr;
+SqliteExecFn g_sqliteExec = nullptr;
+
+constexpr char kWalPragmas[] =
+    "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA secure_delete=OFF;";
 
 void hookLogMulti(void* controller, const void* batch) {
     // The caller owns the batch. Drop it before the SDK can queue it.
@@ -620,6 +646,50 @@ bool hookP2PCheckCpu(void* self) {
         return false;
     }
     return g_origP2PCheckCpu(self);
+}
+
+void hookPerfMonInit(void* self) {
+    if (isFeatureEnabled(BlockTelemetry)) {
+        InterlockedIncrement(&g_shared->perfMonBlockedCount);
+        return;
+    }
+    g_origPerfMonInit(self);
+}
+
+void hookApmWrapperInit(void* self) {
+    // Mark initialized with a null instance so callers skip APM without opening its SQLite DB.
+    if (isFeatureEnabled(BlockTelemetry)) {
+        if (self) {
+            auto* bytes = static_cast<uint8_t*>(self);
+            *reinterpret_cast<void**>(bytes) = nullptr;
+            bytes[0x48] = 1;
+            bytes[0x49] = 0;
+            bytes[0x4a] = 0;
+        }
+        InterlockedIncrement(&g_shared->apmInitBlockedCount);
+        return;
+    }
+    g_origApmWrapperInit(self);
+}
+
+bool hookSqlOpenInternal(void* self, const void* path, int retry) {
+    bool ok = g_origSqlOpenInternal(self, path, retry);
+    if (ok && self && isFeatureEnabled(OptimizeStorage) && g_sqlExecTimeout) {
+        if (g_sqlExecTimeout(self, kWalPragmas, 1000000)) {
+            InterlockedIncrement(&g_shared->sqlWalCount);
+        }
+    }
+    return ok;
+}
+
+void hookWebDbOpen(void* self, const void* path) {
+    g_origWebDbOpen(self, path);
+    if (self && isFeatureEnabled(OptimizeStorage) && g_sqliteExec) {
+        void* db = *reinterpret_cast<void**>(static_cast<uint8_t*>(self) + 8);
+        if (db && g_sqliteExec(db, kWalPragmas, nullptr, nullptr, nullptr) == 0) {
+            InterlockedIncrement(&g_shared->webDbWalCount);
+        }
+    }
 }
 
 bool patchIatEntry(HMODULE mod, const char* funcName, void* hookFn, void** outOrig) {
@@ -702,6 +772,77 @@ uint32_t installCleanupHooks(HMODULE mod, const uint8_t* textBase, size_t textSi
             "89 45 04 83 7d 04 04 7d 04 32 c0 eb 02 b0 01")) {
         if (installDetour(addr, reinterpret_cast<void*>(&hookP2PCheckCpu), 14, reinterpret_cast<void**>(&g_origP2PCheckCpu))) {
             mask |= PatchP2P;
+        }
+    }
+    // Re-enable Chromium window occlusion throttling by skipping ",CalculateNativeWinOcclusion" append.
+    if (uint8_t* addr = scanUniquePattern(
+            textBase, textSize,
+            "48 8d 15 ?? ?? ?? ?? 48 8d 4d 48 e8 ?? ?? ?? ?? "
+            "48 8d 55 48 48 8d 8d 18 0c 00 00 e8 ?? ?? ?? ?? 90 "
+            "48 8d 15 ?? ?? ?? ?? 48 8d 8d 48 0c 00 00")) {
+        if (!isFeatureEnabled(OptimizePerf)) {
+            mask |= PatchWinOcclusion;
+        } else {
+            uint8_t nops[16];
+            memset(nops, 0x90, sizeof(nops));
+            if (writeCode(addr, nops, sizeof(nops))) {
+                mask |= PatchWinOcclusion;
+            }
+        }
+    }
+    if (uint8_t* addr = scanUniquePattern(
+            textBase, textSize,
+            "48 89 5c 24 10 48 89 74 24 18 57 48 81 ec 70 01 00 00 "
+            "33 ff 48 8b f1 89 bc 24 80 01 00 00 e8 ?? ?? ?? ?? "
+            "85 c0 0f 8f 86 00 00 00 bf 01 00 00 00")) {
+        if (installDetour(addr, reinterpret_cast<void*>(&hookPerfMonInit), 18, reinterpret_cast<void**>(&g_origPerfMonInit))) {
+            mask |= PatchPerfMonitor;
+        }
+    }
+    if (uint8_t* addr = scanUniquePattern(
+            textBase, textSize,
+            "48 89 5c 24 10 48 89 74 24 18 48 89 7c 24 20 55 41 56 41 57 "
+            "48 8d ac 24 30 fe ff ff 48 81 ec d0 02 00 00")) {
+        if (installDetour(addr, reinterpret_cast<void*>(&hookApmWrapperInit), 15, reinterpret_cast<void**>(&g_origApmWrapperInit))) {
+            mask |= PatchApmInit;
+        }
+    }
+    if (uint8_t* execAddr = scanUniquePattern(
+            textBase, textSize,
+            "48 89 5c 24 10 48 89 74 24 18 57 48 83 ec 30 "
+            "48 8b 19 48 8b f2 48 8b f9 48 85 db 75")) {
+        g_sqlExecTimeout = reinterpret_cast<SqlExecTimeoutFn>(execAddr);
+        // Decode the direct rel32 call to sqlite3_exec at +0x68 inside ExecuteWithTimeout.
+        if (execAddr[0x68] == 0xE8) {
+            int32_t rel = 0;
+            memcpy(&rel, execAddr + 0x69, sizeof(rel));
+            g_sqliteExec = reinterpret_cast<SqliteExecFn>(execAddr + 0x68 + 5 + rel);
+        }
+    }
+    if (g_sqlExecTimeout) {
+        if (uint8_t* addr = scanUniquePattern(
+                textBase, textSize,
+                "48 89 5c 24 18 48 89 74 24 20 55 57 41 54 41 56 41 57 "
+                "48 8b ec 48 81 ec 80 00 00 00 48 8b 05 ?? ?? ?? ?? "
+                "48 33 c4 48 89 45 f8 45 33 e4 45 8b f0 4c 8b fa 48 8b f9 4c 39 21 0f 85")) {
+            if (installDetour(addr, reinterpret_cast<void*>(&hookSqlOpenInternal), 18, reinterpret_cast<void**>(&g_origSqlOpenInternal))) {
+                mask |= PatchSqlOpen;
+            }
+        }
+    }
+    if (g_sqliteExec) {
+        if (uint8_t* addr = scanUniquePattern(
+                textBase, textSize,
+                "48 89 54 24 10 48 89 4c 24 08 55 57 48 81 ec 98 05 00 00 "
+                "48 8d 6c 24 30 48 8d 7c 24 30 b9 fa 00 00 00 b8 cc cc cc cc f3 ab "
+                "48 8b 8c 24 b8 05 00 00 48 8b 05 ?? ?? ?? ?? 48 33 c5 "
+                "48 89 85 58 05 00 00 c7 85 14 05 00 00 00 00 00 00 "
+                "48 8d 0d ?? ?? ?? ?? e8 ?? ?? ?? ?? "
+                "48 83 bd 88 05 00 00 00 75 05 e9 ?? ?? ?? ?? "
+                "48 8b 85 80 05 00 00 48 83 c0 10")) {
+            if (installDetour(addr, reinterpret_cast<void*>(&hookWebDbOpen), 19, reinterpret_cast<void**>(&g_origWebDbOpen))) {
+                mask |= PatchWebDbOpen;
+            }
         }
     }
     return mask;
@@ -864,8 +1005,10 @@ char* __cdecl apiControl(void** args) {
             "{\"ok\":true,\"mainReady\":%s,\"fixLyricTiming\":%s,\"patches\":%ld,\"seeks\":%ld,"
             "\"dsResets\":%ld,\"staleDrops\":%ld,\"wasapiResets\":%ld,\"wasapiPos\":%ld,"
             "\"blockTelemetry\":%s,\"blockPromoPopups\":%s,\"blockPushToasts\":%s,\"blockP2P\":%s,"
+            "\"optimizePerf\":%s,\"optimizeStorage\":%s,"
             "\"biBlockedCount\":%ld,\"biUploadBlockedCount\":%ld,\"apmBlockedCount\":%ld,"
-            "\"vipBlockedCount\":%ld,\"pushBlockedCount\":%ld,\"cooperBlockedCount\":%ld,\"p2pBlockedCount\":%ld}",
+            "\"vipBlockedCount\":%ld,\"pushBlockedCount\":%ld,\"cooperBlockedCount\":%ld,\"p2pBlockedCount\":%ld,"
+            "\"perfMonBlockedCount\":%ld,\"apmInitBlockedCount\":%ld,\"sqlWalCount\":%ld,\"webDbWalCount\":%ld}",
             sharedValue(g_shared->mainReady) ? "true" : "false",
             (disabled & FixLyricTiming) ? "false" : "true",
             sharedValue(g_shared->patchMask),
@@ -878,13 +1021,19 @@ char* __cdecl apiControl(void** args) {
             (disabled & BlockPromoPopups) ? "false" : "true",
             (disabled & BlockPushToasts) ? "false" : "true",
             (disabled & BlockP2P) ? "false" : "true",
+            (disabled & OptimizePerf) ? "false" : "true",
+            (disabled & OptimizeStorage) ? "false" : "true",
             sharedValue(g_shared->biBlockedCount),
             sharedValue(g_shared->biUploadBlockedCount),
             sharedValue(g_shared->apmBlockedCount),
             sharedValue(g_shared->vipBlockedCount),
             sharedValue(g_shared->pushBlockedCount),
             sharedValue(g_shared->cooperBlockedCount),
-            sharedValue(g_shared->p2pBlockedCount));
+            sharedValue(g_shared->p2pBlockedCount),
+            sharedValue(g_shared->perfMonBlockedCount),
+            sharedValue(g_shared->apmInitBlockedCount),
+            sharedValue(g_shared->sqlWalCount),
+            sharedValue(g_shared->webDbWalCount));
     } else {
         snprintf(g_retBuf, sizeof(g_retBuf), "{\"ok\":false}");
     }
@@ -910,12 +1059,13 @@ extern "C" __declspec(dllexport) int __cdecl BetterNCMPluginMain(PluginAPI* api)
     if (!api) return -1;
     if (!initSharedState()) return -1;
 
-    if (api->processType == ProcMain) {
+    if (api->processType & ProcMain) {
         if (!scanProcessModulesAndInstall()) {
             HANDLE th = CreateThread(nullptr, 0, lateInstallThread, nullptr, 0, nullptr);
             if (th) CloseHandle(th);
         }
-    } else if (api->processType == ProcRenderer && api->addNativeAPI) {
+    }
+    if ((api->processType & ProcRenderer) && api->addNativeAPI) {
         api->addNativeAPI(kCtlArgs, 1, "ncm_tweaks.control", &apiControl);
     }
     return 0;

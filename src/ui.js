@@ -17,7 +17,12 @@
         "body.ncm-tweaks-hide-following #left_nav_community{display:none!important}",
         "body.ncm-tweaks-hide-roam #left_nav_privateFm{display:none!important}",
         "body.ncm-tweaks-hide-sidebar-dots [class^=LeftScrollContainer_] .cmd-badge-dot{display:none!important}",
-        "body.ncm-tweaks-no-bar-blur .vinyl-page-bar-wrapper,body.ncm-tweaks-no-bar-blur [class^=VinylPageBarWrapper_]{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}"
+        "body.ncm-tweaks-no-bar-blur .vinyl-page-bar-wrapper,body.ncm-tweaks-no-bar-blur [class^=VinylPageBarWrapper_]{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}",
+        // Pause hidden Listen Together dots when not waiting so Chromium stops compositing at 60 FPS at idle.
+        "body.ncm-tweaks-opt-perf [class*=VinylCoverContainer_]:not(.a-waiting):not(.z-waiting) .mask-waiting .d1,body.ncm-tweaks-opt-perf [class*=VinylCoverContainer_]:not(.a-waiting):not(.z-waiting) .mask-waiting .d2,body.ncm-tweaks-opt-perf [class*=VinylCoverContainer_]:not(.a-waiting):not(.z-waiting) .mask-waiting .d3{animation-play-state:paused!important}",
+        // Drop 100px backdrop-filter readbacks on tiny 24x14 tags and no-op brightness(1) at rest.
+        "body.ncm-tweaks-opt-perf .cmd-tag,body.ncm-tweaks-opt-perf [class*=TagWrapper_]{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}",
+        "body.ncm-tweaks-opt-perf .cmd-button:not(:hover):not(:active){filter:none!important}"
     ].join("\n");
 
     var observedBar = null;
@@ -138,6 +143,7 @@
             document.body.classList.toggle("ncm-tweaks-hide-roam", sidebarOn && !!s.hideSidebarRoam);
             document.body.classList.toggle("ncm-tweaks-hide-sidebar-dots", sidebarOn && !!s.hideSidebarRedDots);
             document.body.classList.toggle("ncm-tweaks-no-bar-blur", !!s.disableBarBlur);
+            document.body.classList.toggle("ncm-tweaks-opt-perf", !!s.optimizePerf);
         }
         if (!ensureBarBound()) watchUntilBarMounts();
         else tagHeaderItems(observedBar);

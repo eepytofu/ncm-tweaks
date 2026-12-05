@@ -88,6 +88,7 @@
     }
 }
 .ncm-tweaks-config section { min-width: 0; }
+.ncm-tweaks-config section.nt-span-2 { grid-column: 1 / -1; }
 .ncm-tweaks-config .nt-heading {
     margin: 0 4px 6px;
     color: var(--nt-muted);
@@ -324,16 +325,19 @@
             branchGroup: "Items to hide",
             secPrivacy: "Privacy & popups",
             secInterface: "Interface",
+            secPerformance: "Performance",
             secPlayback: "Playback & network",
             secSidebar: "Sidebar",
-            blockTelemetry: ["Block telemetry", "Blocks web trackers, native usage logs, and network APM."],
-            blockPromoPopups: ["Block promo popups", "Stops desktop VIP popups, auto in-app offers, and 360 promos."],
-            blockPushToasts: ["Block desktop push toasts", "Drops daily song, immersive, and feature desktop popups."],
-            disableBarBlur: ["Remove Now Playing bar flash", "Disables backdrop blur on the Now Playing bar to stop flicker."],
-            hideHomeBanners: ["Hide Home promo banners", "Hides the Featured Events ad banner strip on Home."],
-            hidePetIcon: ["Hide Pet icon", "Hides the desktop pet button in the top-right header bar."],
-            fixLyricTiming: ["Fix lyric timing", "Syncs lyrics during playback, after seeking, and on reopen."],
-            blockP2P: ["Disable P2P upload", "Blocks the Xunlei P2P proxy on next launch so audio streams direct."],
+            blockTelemetry: ["Block telemetry", "Blocks trackers, Dawn BI, native logs, and APM."],
+            blockPromoPopups: ["Block promo popups", "Stops VIP popups, in-app offers, and 360 promos."],
+            blockPushToasts: ["Block desktop push toasts", "Drops daily song, immersive, and feature popups."],
+            disableBarBlur: ["Remove Now Playing bar flash", "Disables Now Playing bar blur to stop flicker."],
+            hideHomeBanners: ["Hide Home promo banners", "Hides the Featured Events banner strip on Home."],
+            hidePetIcon: ["Hide Pet icon", "Hides the desktop pet button in the header bar."],
+            optimizePerf: ["Reduce CPU & idle wakeups", "Stops idle animations, restores occlusion, trims UI."],
+            optimizeStorage: ["Optimize database & cache", "Enables SQLite WAL and caps local request cache."],
+            fixLyricTiming: ["Fix lyric timing", "Syncs lyrics on play, seek, and app reopen."],
+            blockP2P: ["Disable P2P upload", "Skips Xunlei P2P proxy on restart to stream direct."],
             cleanSidebar: ["Clean up sidebar", "Hides selected sidebar tabs and red notification dots."],
             hideSidebarPodcasts: "Podcasts",
             hideSidebarFollowing: "Following",
@@ -345,14 +349,17 @@
             branchGroup: "要隐藏的项目",
             secPrivacy: "隐私与弹窗",
             secInterface: "界面",
+            secPerformance: "性能优化",
             secPlayback: "播放与网络",
             secSidebar: "侧边栏",
-            blockTelemetry: ["拦截遥测上报", "阻止网页追踪、客户端日志与网络性能上报。"],
+            blockTelemetry: ["拦截遥测上报", "阻止网页追踪、曝光监听、客户端日志与网络性能上报。"],
             blockPromoPopups: ["拦截推广弹窗", "屏蔽桌面 VIP 弹窗、自动收银台与 360 推广，手动开通不受影响。"],
             blockPushToasts: ["拦截桌面推荐通知", "屏蔽日推、沉浸推送与功能推荐等桌面通知弹窗。"],
             disableBarBlur: ["修复播放页底栏闪烁", "关闭播放页底部毛玻璃模糊以消除画面闪烁。"],
             hideHomeBanners: ["隐藏首页精选活动", "隐藏首页底部的「精选活动」广告横幅。"],
             hidePetIcon: ["隐藏宠物图标", "隐藏顶部右上角的桌面宠物入口按钮。"],
+            optimizePerf: ["降低后台与渲染开销", "暂停隐藏动画、恢复遮挡休眠并精简列表与日志开销。"],
+            optimizeStorage: ["优化数据库与缓存", "启用 SQLite WAL 并限制接口缓存上限，防止库膨胀。"],
             fixLyricTiming: ["修复歌词同步偏移", "修复播放、拖动进度条及重启后的歌词延迟与错位。"],
             blockP2P: ["禁用 P2P 后台上传", "阻止加载迅雷 P2P 代理，改为直连曲库（重启生效）。"],
             cleanSidebar: ["精简左侧边栏", "隐藏勾选的侧边栏入口与红点提醒。"],
@@ -381,6 +388,13 @@
             ]
         },
         {
+            titleKey: "secPerformance",
+            rows: [
+                { key: "optimizePerf" },
+                { key: "optimizeStorage" }
+            ]
+        },
+        {
             titleKey: "secPlayback",
             rows: [
                 { key: "fixLyricTiming" },
@@ -389,6 +403,7 @@
         },
         {
             titleKey: "secSidebar",
+            span: 2,
             rows: [
                 {
                     key: "cleanSidebar",
@@ -498,7 +513,7 @@
         var branches = [];
 
         SECTIONS.forEach(function (sec, index) {
-            var section = grid.appendChild(make("section"));
+            var section = grid.appendChild(make("section", sec.span === 2 ? "nt-span-2" : null));
             var heading = section.appendChild(make("h3", "nt-heading"));
             heading.id = "nt-" + uid + "-section-" + index;
             section.setAttribute("aria-labelledby", heading.id);
