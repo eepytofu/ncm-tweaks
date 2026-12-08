@@ -224,6 +224,38 @@
                     "id": "ncm-tweaks-vinyl-lazy-body",
                     "from": "q?Object(x.jsx)(vi,{_nk:\"\".concat(\"5fw6\",\"41\")}):Z?Object(x.jsx)(ci,{_nk:\"\".concat(\"5fw6\",\"51\")}):Object(x.jsx)(Zn,{_nk:\"\".concat(\"5fw6\",\"61\")})",
                     "to": "ntV?(q?Object(x.jsx)(vi,{_nk:\"\".concat(\"5fw6\",\"41\")}):Z?Object(x.jsx)(ci,{_nk:\"\".concat(\"5fw6\",\"51\")}):Object(x.jsx)(Zn,{_nk:\"\".concat(\"5fw6\",\"61\")})):null"
+                },
+                {
+                    "type": "replace",
+                    "id": "ncm-tweaks-sidebar-autologin-no-wipe",
+                    "from": "const _={starPlaylistId:\"\",favPlaylist:[],favPlaylistIdsMap:{}};u||(_.createPlaylist=[]),yield r({type:\"async:hostResource/onUpdate\",payload:_}),",
+                    "to": "if(!(u&&(window.__ncmTweaks||window.__ncmTweaksEarly||{}).optimizePerf)){const _={starPlaylistId:\"\",favPlaylist:[],favPlaylistIdsMap:{}};u||(_.createPlaylist=[]),yield r({type:\"async:hostResource/onUpdate\",payload:_});}"
+                }
+            ],
+            "orpheus://orpheus/pub/hybrid/39.chunk": [
+                {
+                    "type": "replace",
+                    "id": "ncm-tweaks-home-feature-skeleton",
+                    "from": "featureRecommend:Z?Object(G.jsx)(Il,{featureRecommendResources:N,cache:W,extInfo:q,loading:U,dispatch:a,contentRef:D,useNewDailyRecommendCard:w,showMoreResource:B,homeFrameNewExpireGroup:z,orderedBlocks:ce,showRefreshButton:y,_nk:\"\".concat(\"Bw7X\",\"101\")},\"featureRecommend\"):null",
+                    "to": "featureRecommend:(Z||((U||s)&&(window.__ncmTweaks||window.__ncmTweaksEarly||{}).optimizePerf))?Object(G.jsx)(Il,{featureRecommendResources:N,cache:W,extInfo:q,loading:U||!Z,dispatch:a,contentRef:D,useNewDailyRecommendCard:w,showMoreResource:B,homeFrameNewExpireGroup:z,orderedBlocks:ce,showRefreshButton:y,_nk:\"\".concat(\"Bw7X\",\"101\")},\"featureRecommend\"):null"
+                },
+                {
+                    "type": "replace",
+                    "id": "ncm-tweaks-home-feature-cards",
+                    "from": "children:[i?Object(G.jsx)(Un,{dawnOid:\"cell_pc_daily_recommend_mix\",isMini:o,loading:a,_nk:\"\".concat(\"Bw7X\",\"a2\")}):Object(G.jsx)(Tn,{isMini:o,loading:a,_nk:\"\".concat(\"Bw7X\",\"d1\")}),m.slice(0,9)]",
+                    "to": "children:[i?Object(G.jsx)(Un,{dawnOid:\"cell_pc_daily_recommend_mix\",isMini:o,loading:a,_nk:\"\".concat(\"Bw7X\",\"a2\")}):Object(G.jsx)(Tn,{isMini:o,loading:a,_nk:\"\".concat(\"Bw7X\",\"d1\")}),m.length?m.slice(0,9):(a&&(window.__ncmTweaks||window.__ncmTweaksEarly||{}).optimizePerf?[0,1,2,3,4,5].map(e=>Object(G.jsx)(wn.b,{type:wn.a.Card,loading:!0},\"nt-sk-\"+e)):[])]"
+                },
+                {
+                    "type": "replace",
+                    "id": "ncm-tweaks-daily-card-loading",
+                    "from": ":Object(G.jsx)(Tn,{_nk:\"\".concat(\"t/hC\",\"11\")})",
+                    "to": ":Object(G.jsx)(Tn,{loading:(window.__ncmTweaks||window.__ncmTweaksEarly||{}).optimizePerf?r:!1,isMini:(window.__ncmTweaks||window.__ncmTweaksEarly||{}).optimizePerf?h:!1,_nk:\"\".concat(\"t/hC\",\"11\")})"
+                },
+                {
+                    "type": "replace",
+                    "id": "ncm-tweaks-carousel-width-fallback",
+                    "from": "document.querySelector(\".right-container\").offsetWidth",
+                    "to": "((window.__ncmTweaks||window.__ncmTweaksEarly||{}).optimizePerf?((document.querySelector(\".right-container:not(.remove-scroll)\")||{}).offsetWidth||Math.max(0,window.innerWidth-284)):(document.querySelector(\".right-container\")||{offsetWidth:0}).offsetWidth)"
                 }
             ],
             "orpheus://orpheus/pub/hybrid/198.chunk": [
