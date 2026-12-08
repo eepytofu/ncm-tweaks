@@ -16,14 +16,6 @@
 
     var api = {
         version: settings.version,
-        fixLyricTiming: settings.value("fixLyricTiming"),
-        blockTelemetry: settings.value("blockTelemetry"),
-        blockPromoPopups: settings.value("blockPromoPopups"),
-        optimizePerf: settings.value("optimizePerf"),
-        optimizeStorage: settings.value("optimizeStorage"),
-        hideHomeBanners: settings.value("hideHomeBanners"),
-        hidePetIcon: settings.value("hidePetIcon"),
-        hideFollowRedDot: settings.value("cleanSidebar") && settings.value("hideSidebarFollowing"),
         _hijackMain: false,
         _hijackMini: false,
         _cashierBlocked: 0,
@@ -63,19 +55,31 @@
             };
         }
     };
-    root.__ncmTweaks = api;
 
-    function syncEarly(s) {
-        if (!root.__ncmTweaksEarly) return;
-        root.__ncmTweaksEarly.fixLyricTiming = !!s.fixLyricTiming;
-        root.__ncmTweaksEarly.blockTelemetry = !!s.blockTelemetry;
-        root.__ncmTweaksEarly.blockPromoPopups = !!s.blockPromoPopups;
-        root.__ncmTweaksEarly.optimizePerf = !!s.optimizePerf;
-        root.__ncmTweaksEarly.optimizeStorage = !!s.optimizeStorage;
-        root.__ncmTweaksEarly.hideHomeBanners = !!s.hideHomeBanners;
-        root.__ncmTweaksEarly.hidePetIcon = !!s.hidePetIcon;
-        root.__ncmTweaksEarly.hideFollowRedDot = !!(s.cleanSidebar && s.hideSidebarFollowing);
+    var FLAG_KEYS = [
+        "fixLyricTiming",
+        "blockTelemetry",
+        "blockPromoPopups",
+        "optimizePerf",
+        "optimizeStorage",
+        "hideHomeBanners",
+        "hidePetIcon"
+    ];
+
+    function syncFlags(s) {
+        var early = root.__ncmTweaksEarly;
+        FLAG_KEYS.forEach(function (k) {
+            var val = !!s[k];
+            api[k] = val;
+            if (early) early[k] = val;
+        });
+        var hideFollow = !!(s.cleanSidebar && s.hideSidebarFollowing);
+        api.hideFollowRedDot = hideFollow;
+        if (early) early.hideFollowRedDot = hideFollow;
     }
+
+    syncFlags(settings.get());
+    root.__ncmTweaks = api;
 
     // BetterNCM mounts PluginMarket eagerly on boot even while its overlay is hidden;
     // defer ReactDOM.render and its network fetches until the overlay actually opens.
@@ -90,10 +94,18 @@
             var placeholder = null;
             var mounted = false;
             var watching = false;
+            var clickListener = null;
+
+            function cleanupClick() {
+                if (!clickListener) return;
+                document.removeEventListener("click", clickListener, true);
+                clickListener = null;
+            }
 
             function hydrate() {
                 if (mounted) return;
                 mounted = true;
+                cleanupClick();
                 api._pmHydrated = true;
                 var real = origGet.call(inj);
                 if (real && real !== placeholder && placeholder && placeholder.parentNode) {
@@ -123,17 +135,18 @@
                     attachMgr(mgr);
                     return;
                 }
-                document.addEventListener("click", function onBtn(e) {
+                clickListener = function (e) {
                     if (mounted) {
-                        document.removeEventListener("click", onBtn, true);
+                        cleanupClick();
                         return;
                     }
                     var t = e.target;
                     if (t && t.closest && t.closest('[title="BetterNCM"]')) {
-                        document.removeEventListener("click", onBtn, true);
+                        cleanupClick();
                         setTimeout(hydrate, 0);
                     }
-                }, true);
+                };
+                document.addEventListener("click", clickListener, true);
                 requestAnimationFrame(function () {
                     var lateMgr = document.querySelector("section.better-ncm-manager");
                     if (lateMgr) attachMgr(lateMgr);
@@ -160,15 +173,7 @@
     }
 
     settings.onChange(function (next) {
-        api.fixLyricTiming = !!next.fixLyricTiming;
-        api.blockTelemetry = !!next.blockTelemetry;
-        api.blockPromoPopups = !!next.blockPromoPopups;
-        api.optimizePerf = !!next.optimizePerf;
-        api.optimizeStorage = !!next.optimizeStorage;
-        api.hideHomeBanners = !!next.hideHomeBanners;
-        api.hidePetIcon = !!next.hidePetIcon;
-        api.hideFollowRedDot = !!(next.cleanSidebar && next.hideSidebarFollowing);
-        syncEarly(next);
+        syncFlags(next);
         ui.apply(next);
     });
 

@@ -20,12 +20,14 @@
         "body.ncm-tweaks-no-bar-blur .vinyl-page-bar-wrapper,body.ncm-tweaks-no-bar-blur [class^=VinylPageBarWrapper_]{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}",
         // Pause hidden Listen Together dots when not waiting so Chromium stops compositing at 60 FPS at idle.
         "body.ncm-tweaks-opt-perf [class*=VinylCoverContainer_]:not(.a-waiting):not(.z-waiting) .mask-waiting .d1,body.ncm-tweaks-opt-perf [class*=VinylCoverContainer_]:not(.a-waiting):not(.z-waiting) .mask-waiting .d2,body.ncm-tweaks-opt-perf [class*=VinylCoverContainer_]:not(.a-waiting):not(.z-waiting) .mask-waiting .d3{animation-play-state:paused!important}",
-        // Drop 100px backdrop-filter readbacks on tiny 24x14 tags and no-op brightness(1) at rest.
-        "body.ncm-tweaks-opt-perf .cmd-tag,body.ncm-tweaks-opt-perf [class*=TagWrapper_]{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}",
+        // Drop heavy backdrop-filter readbacks on tiny tags, opaque-surface buttons outside Vinyl, and no-op brightness(1) at rest.
+        "body.ncm-tweaks-opt-perf .cmd-tag,body.ncm-tweaks-opt-perf [class*=TagWrapper_],body.ncm-tweaks-opt-perf [class*=StyledPlaylistCardTag_] .free,body.ncm-tweaks-opt-perf [class*=DurationContainer_] .duration-count,body.ncm-tweaks-opt-perf [class*=tagTypeStyle_],body.ncm-tweaks-opt-perf .main-content-glass-mask .cmd-button-surface-dark,body.ncm-tweaks-opt-perf .cmd-portal .cmd-button-surface-dark,body.ncm-tweaks-opt-perf #page_pc_mini_bar .cmd-button-surface-dark{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}",
         "body.ncm-tweaks-opt-perf .cmd-button:not(:hover):not(:active){filter:none!important}",
+        // Match 3-row track carousel skeleton height to TrackCardWrapper (84px) so Home and Choice don't jump on scroll.
+        "body.ncm-tweaks-opt-perf [class*=trackListItemCls_]{grid-auto-rows:84px;align-items:center}",
         // Skip off-hover backdrop-filter layers on card overlays (opacity:0 at rest) and pause scrolling titles while paused.
-        "body.ncm-tweaks-opt-perf [class*=HoverMask_]{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}",
-        "body.ncm-tweaks-opt-perf [class*=CardWrapper_]:hover [class*=HoverMask_]{backdrop-filter:blur(15px)!important;-webkit-backdrop-filter:blur(15px)!important}",
+        "body.ncm-tweaks-opt-perf [class^=HoverMask_],body.ncm-tweaks-opt-perf [class*=\" HoverMask_\"]{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}",
+        "body.ncm-tweaks-opt-perf [class*=CardWrapper_]:hover [class^=HoverMask_],body.ncm-tweaks-opt-perf [class*=CardWrapper_]:hover [class*=\" HoverMask_\"]{backdrop-filter:blur(15px)!important;-webkit-backdrop-filter:blur(15px)!important}",
         "body.ncm-tweaks-opt-perf:not(.ncm-tweaks-playing) [class*=MarqueeWrapper_] .marquee{animation-play-state:paused!important}"
     ].join("\n");
 
@@ -159,7 +161,7 @@
             if (tagRaf) return;
             tagRaf = requestAnimationFrame(function () {
                 tagRaf = 0;
-                tagHeaderItems(observedBar);
+                if (observedBar && observedBar.isConnected) tagHeaderItems(observedBar);
             });
         });
         // Scoped only to the top-right IconBar so playback and lyric ticks never trigger it.
