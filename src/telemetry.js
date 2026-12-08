@@ -21,7 +21,7 @@
         "ir.mail.163.com": true
     });
     var SCRIPT_FILE_RE = /^(?:musicapm|desktopApmSdk|watchman|music-corona)[^/]*\.js$/i;
-    var BEACON_PATH_RE = /(?:^|\/)(?:weapi|api)\/feedback\/weblog(?:\/|$)|(?:^|\/)bilog(?:\/|$)/i;
+    var BEACON_PATH_RE = /(?:^|\/)(?:weapi|api)\/feedback\/weblog(?:\/|$)|(?:^|\/)bilog(?:\/|$)|(?:^|\/)api\/open\/event\/uploadEvents(?:\/|$)/i;
 
     var blockedCount = 0;
     var recentBlocked = [];
@@ -104,7 +104,9 @@
     }
 
     function syncFlag() {
-        root.__ncmTweaksBlockTelemetry = isEnabled();
+        var on = isEnabled();
+        root.__ncmTweaksBlockTelemetry = on;
+        if (root.__ncmTweaksEarly) root.__ncmTweaksEarly.blockTelemetry = on;
     }
 
     function install() {
@@ -112,6 +114,8 @@
         if (settings && typeof settings.onChange === "function") {
             settings.onChange(syncFlag);
         }
+        // Take over script URL matching inside the early <head> hook when present.
+        root.__ncmTweaksMatchScript = isBlockedScriptUrl;
         if (!root.__ncmTweaksEarlyHook) {
             interceptNodeInsert(Node.prototype, "appendChild");
             interceptNodeInsert(Node.prototype, "insertBefore");

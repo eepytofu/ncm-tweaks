@@ -22,13 +22,20 @@
         "body.ncm-tweaks-opt-perf [class*=VinylCoverContainer_]:not(.a-waiting):not(.z-waiting) .mask-waiting .d1,body.ncm-tweaks-opt-perf [class*=VinylCoverContainer_]:not(.a-waiting):not(.z-waiting) .mask-waiting .d2,body.ncm-tweaks-opt-perf [class*=VinylCoverContainer_]:not(.a-waiting):not(.z-waiting) .mask-waiting .d3{animation-play-state:paused!important}",
         // Drop 100px backdrop-filter readbacks on tiny 24x14 tags and no-op brightness(1) at rest.
         "body.ncm-tweaks-opt-perf .cmd-tag,body.ncm-tweaks-opt-perf [class*=TagWrapper_]{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}",
-        "body.ncm-tweaks-opt-perf .cmd-button:not(:hover):not(:active){filter:none!important}"
+        "body.ncm-tweaks-opt-perf .cmd-button:not(:hover):not(:active){filter:none!important}",
+        // Skip off-hover backdrop-filter layers on card overlays (opacity:0 at rest) and pause scrolling titles while paused.
+        "body.ncm-tweaks-opt-perf [class*=HoverMask_]{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}",
+        "body.ncm-tweaks-opt-perf [class*=CardWrapper_]:hover [class*=HoverMask_]{backdrop-filter:blur(15px)!important;-webkit-backdrop-filter:blur(15px)!important}",
+        "body.ncm-tweaks-opt-perf:not(.ncm-tweaks-playing) [class*=MarqueeWrapper_] .marquee{animation-play-state:paused!important}"
     ].join("\n");
 
     var observedBar = null;
     var barObserver = null;
+    var bootObs = null;
     var tagRaf = 0;
     var navHooked = false;
+    var playStoreBound = false;
+    var isPlaying = false;
 
     function closeBetterNcmOverlay() {
         var mgr = document.querySelector("section.better-ncm-manager.ncmm-show");
@@ -46,7 +53,14 @@
         navHooked = true;
         function onNavigate() {
             closeBetterNcmOverlay();
-            if (observedBar && !observedBar.isConnected) watchUntilBarMounts();
+            if (observedBar && !observedBar.isConnected) {
+                if (barObserver) {
+                    barObserver.disconnect();
+                    barObserver = null;
+                }
+                observedBar = null;
+                watchUntilBarMounts();
+            }
         }
         if (root.history && typeof root.history.pushState === "function") {
             var origPush = root.history.pushState;
@@ -66,10 +80,50 @@
     }
 
     function ensureStyle() {
-        var style = document.getElementById(STYLE_ID) || document.createElement("style");
+        var style = document.getElementById(STYLE_ID);
+        if (style) {
+            if (!style.parentNode && document.head) document.head.appendChild(style);
+            return;
+        }
+        style = document.createElement("style");
         style.id = STYLE_ID;
         style.textContent = CSS;
-        if (!style.parentNode && document.head) document.head.appendChild(style);
+        if (document.head) document.head.appendChild(style);
+    }
+
+    function setPlaying(next) {
+        isPlaying = !!next;
+        if (document.body) {
+            document.body.classList.toggle("ncm-tweaks-playing", isPlaying);
+        }
+    }
+
+    function bindPlayStateStore() {
+        if (playStoreBound) return true;
+        try {
+            var rootEl = document.getElementById("root");
+            if (!rootEl) return false;
+            var key = Object.keys(rootEl).find(function (k) { return k.indexOf("__reactContainere$") === 0; });
+            if (!key) return false;
+            var fiber = rootEl[key];
+            for (var depth = 0; depth < 8 && fiber; depth++) {
+                var store = fiber.memoizedProps && fiber.memoizedProps.store;
+                if (store && typeof store.getState === "function" && typeof store.subscribe === "function") {
+                    playStoreBound = true;
+                    // Redux playingState: 2 = Playing, 1 = Pause, 0 = Stop, -1 = End.
+                    var sync = function () {
+                        var st = store.getState();
+                        var next = !!(st && st.playing && st.playing.playingState === 2);
+                        if (next !== isPlaying) setPlaying(next);
+                    };
+                    sync();
+                    store.subscribe(sync);
+                    return true;
+                }
+                fiber = fiber.child;
+            }
+        } catch (err) {}
+        return false;
     }
 
     // Tag header wrappers directly because CEF 91 lacks CSS :has().
@@ -116,26 +170,39 @@
         var bar = document.querySelector("[class^=IconBar_]");
         if (bar) {
             bindBarObserver(bar);
+            bindPlayStateStore();
             return true;
         }
         return false;
     }
 
     function watchUntilBarMounts() {
-        if (ensureBarBound()) return;
+        if (ensureBarBound()) {
+            if (bootObs) {
+                bootObs.disconnect();
+                bootObs = null;
+            }
+            return;
+        }
+        if (bootObs) return;
         var rootNode = document.getElementById("page_pc_main_nav") || document.body || document.documentElement;
         if (!rootNode) return;
-        var bootObs = new MutationObserver(function () {
-            if (ensureBarBound()) bootObs.disconnect();
+        bootObs = new MutationObserver(function () {
+            if (ensureBarBound() && bootObs) {
+                bootObs.disconnect();
+                bootObs = null;
+            }
         });
         bootObs.observe(rootNode, { childList: true, subtree: true });
     }
 
     function apply(s) {
         hookNavigation();
+        bindPlayStateStore();
         ensureStyle();
         if (document.body) {
             var sidebarOn = !!s.cleanSidebar;
+            document.body.classList.toggle("ncm-tweaks-playing", isPlaying);
             document.body.classList.toggle("ncm-tweaks-hide-pet", !!s.hidePetIcon);
             document.body.classList.toggle("ncm-tweaks-hide-home-banners", !!s.hideHomeBanners);
             document.body.classList.toggle("ncm-tweaks-hide-podcasts", sidebarOn && !!s.hideSidebarPodcasts);

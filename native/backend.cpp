@@ -64,6 +64,8 @@ enum PatchBit : uint32_t {
     PatchApmInit        = 1u << 18,
     PatchSqlOpen        = 1u << 19,
     PatchWebDbOpen      = 1u << 20,
+    PatchCssSourcemap   = 1u << 21,
+    PatchCmdLine        = 1u << 22,
 };
 
 enum FeatureBit : LONG {
@@ -100,6 +102,9 @@ struct SharedState {
     volatile LONG apmInitBlockedCount;
     volatile LONG sqlWalCount;
     volatile LONG webDbWalCount;
+    volatile LONG cssStrippedCount;
+    volatile LONG cssSavedBytes;
+    volatile LONG cmdLinePatched;
 };
 
 SharedState* g_shared = nullptr;
@@ -107,7 +112,7 @@ HANDLE g_mapHandle = nullptr;
 CRITICAL_SECTION g_apiLock;
 CRITICAL_SECTION g_patchLock;
 CRITICAL_SECTION g_dsLock;
-char g_retBuf[1024];
+char g_retBuf[2048];
 
 // Byte-patch state (applied/restored dynamically when fixLyricTiming toggles).
 struct BytePatch {
@@ -202,13 +207,10 @@ inline bool isLyricTimingEnabled() {
     return isFeatureEnabled(FixLyricTiming);
 }
 
-// Parse hex pattern with "??" wildcards and scan [base, base + size).
-// Returns unique match, or nullptr if 0 or >1 matches are found.
-uint8_t* scanUniquePattern(const uint8_t* base, size_t size, const char* pattern) {
-    int16_t bytes[128];
+size_t parsePattern(const char* pattern, int16_t* bytes, size_t maxLen) {
     size_t len = 0;
     const char* p = pattern;
-    while (*p && len < sizeof(bytes) / sizeof(bytes[0])) {
+    while (*p && len < maxLen) {
         while (*p == ' ' || *p == '\t') ++p;
         if (!*p) break;
         if (p[0] == '?' && p[1] == '?') {
@@ -223,29 +225,80 @@ uint8_t* scanUniquePattern(const uint8_t* base, size_t size, const char* pattern
             };
             int hi = hexVal(p[0]);
             int lo = hexVal(p[1]);
-            if (hi < 0 || lo < 0) return nullptr;
+            if (hi < 0 || lo < 0) return 0;
             bytes[len++] = static_cast<int16_t>((hi << 4) | lo);
             p += 2;
         }
     }
-    if (len == 0 || size < len) return nullptr;
+    return len;
+}
 
+inline bool matchPatternAt(const uint8_t* ptr, const int16_t* bytes, size_t len) {
+    for (size_t j = 0; j < len; ++j) {
+        if (bytes[j] != -1 && ptr[j] != static_cast<uint8_t>(bytes[j])) return false;
+    }
+    return true;
+}
+
+inline bool isCommonX64Byte(uint8_t b) {
+    switch (b) {
+    case 0x00: case 0x08: case 0x10: case 0x18: case 0x20: case 0x24:
+    case 0x48: case 0x4c: case 0x55: case 0x57: case 0x81: case 0x83:
+    case 0x85: case 0x89: case 0x8b: case 0x8d: case 0xcc: case 0xe8:
+    case 0xec: case 0xff:
+        return true;
+    default:
+        return false;
+    }
+}
+
+// Check the pinned RVA first (<1 us on matching builds), falling back to a rare-byte memchr scan.
+// Returns unique match, or nullptr if 0 or >1 matches are found.
+uint8_t* findPattern(const uint8_t* imgBase, const uint8_t* textBase, size_t textSize,
+                     uint32_t expectedRva, const char* pattern) {
+    int16_t bytes[128];
+    size_t len = parsePattern(pattern, bytes, sizeof(bytes) / sizeof(bytes[0]));
+    if (len == 0 || textSize < len) return nullptr;
+
+    if (expectedRva != 0 && imgBase) {
+        const uint8_t* cand = imgBase + expectedRva;
+        if (cand >= textBase && cand + len <= textBase + textSize &&
+            matchPatternAt(cand, bytes, len)) {
+            return const_cast<uint8_t*>(cand);
+        }
+    }
+
+    size_t anchorIdx = 0;
+    bool haveAnchor = false;
+    for (size_t i = 0; i < len; ++i) {
+        if (bytes[i] == -1) continue;
+        if (!haveAnchor) {
+            anchorIdx = i;
+            haveAnchor = true;
+        }
+        if (!isCommonX64Byte(static_cast<uint8_t>(bytes[i]))) {
+            anchorIdx = i;
+            break;
+        }
+    }
+    if (!haveAnchor) return nullptr;
+
+    const uint8_t anchorByte = static_cast<uint8_t>(bytes[anchorIdx]);
+    const uint8_t* searchStart = textBase + anchorIdx;
+    const uint8_t* searchEnd = textBase + textSize - len + anchorIdx + 1;
     uint8_t* found = nullptr;
-    const size_t end = size - len;
-    const uint8_t first = static_cast<uint8_t>(bytes[0]);
-    for (size_t i = 0; i <= end; ++i) {
-        if (bytes[0] != -1 && base[i] != first) continue;
-        bool ok = true;
-        for (size_t j = 1; j < len; ++j) {
-            if (bytes[j] != -1 && base[i + j] != static_cast<uint8_t>(bytes[j])) {
-                ok = false;
-                break;
-            }
-        }
-        if (ok) {
+
+    const uint8_t* cur = searchStart;
+    while (cur < searchEnd) {
+        const auto* hit = static_cast<const uint8_t*>(
+            memchr(cur, anchorByte, static_cast<size_t>(searchEnd - cur)));
+        if (!hit) break;
+        const uint8_t* cand = hit - anchorIdx;
+        if (matchPatternAt(cand, bytes, len)) {
             if (found) return nullptr; // Refuse ambiguous matches.
-            found = const_cast<uint8_t*>(base + i);
+            found = const_cast<uint8_t*>(cand);
         }
+        cur = hit + 1;
     }
     return found;
 }
@@ -562,6 +615,28 @@ using SqlExecTimeoutFn = bool (*)(void* self, const char* sql, int timeoutMs);
 using WebDbOpenFn = void (*)(void* self, const void* path);
 using SqliteExecFn = int (*)(void* db, const char* sql, void* cb, void* arg, char** errMsg);
 
+// MSVC x64 std::wstring and std::vector<uint8_t> layouts for the scheme resource loader.
+struct MsvcWString {
+    union {
+        wchar_t buf[8];
+        wchar_t* ptr;
+    };
+    size_t size;
+    size_t cap;
+    const wchar_t* data() const { return cap > 7 ? ptr : buf; }
+};
+
+struct MsvcByteVector {
+    uint8_t* first;
+    uint8_t* last;
+    uint8_t* cap;
+};
+
+using LoadResourceFn = bool (*)(void* self, const MsvcWString* url, MsvcByteVector* outVec);
+using OnBeforeCmdLineFn = void (*)(void* self, const void* processType, void** cmdLineRef);
+using CefStrCtorFn = void* (*)(void* self, const char* s);
+using CefStrDtorFn = void (*)(void* self);
+
 LogMultiFn g_origLogMulti = nullptr;
 SubmitHintFn g_origSubmitHint = nullptr;
 BiOnUploadFn g_origBiOnUpload = nullptr;
@@ -575,6 +650,10 @@ SqlOpenInternalFn g_origSqlOpenInternal = nullptr;
 SqlExecTimeoutFn g_sqlExecTimeout = nullptr;
 WebDbOpenFn g_origWebDbOpen = nullptr;
 SqliteExecFn g_sqliteExec = nullptr;
+LoadResourceFn g_origLoadResource = nullptr;
+OnBeforeCmdLineFn g_origOnBeforeCmdLine = nullptr;
+CefStrCtorFn g_cefStrCtor = nullptr;
+CefStrDtorFn g_cefStrDtor = nullptr;
 
 constexpr char kWalPragmas[] =
     "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA secure_delete=OFF;";
@@ -692,6 +771,136 @@ void hookWebDbOpen(void* self, const void* path) {
     }
 }
 
+bool isCssResourceUrl(const MsvcWString* url) {
+    if (!url || url->size < 16 || url->size > 2048) return false;
+    const wchar_t* w = url->data();
+    if (!w) return false;
+    size_t n = url->size;
+    for (size_t i = 0; i < n; ++i) {
+        if (w[i] == L'?' || w[i] == L'#') {
+            n = i;
+            break;
+        }
+    }
+    if (n < 16) return false;
+    if (!(w[n - 4] == L'.' &&
+          (w[n - 3] | 32) == L'c' &&
+          (w[n - 2] | 32) == L's' &&
+          (w[n - 1] | 32) == L's')) {
+        return false;
+    }
+    // Restrict to NCM's own packaged stylesheets rather than arbitrary third-party/user CSS.
+    for (size_t i = 0; i + 12 <= n; ++i) {
+        if ((w[i] == L'/' || w[i] == L'\\') &&
+            (w[i + 1] | 32) == L'p' && (w[i + 2] | 32) == L'u' && (w[i + 3] | 32) == L'b' &&
+            (w[i + 4] == L'/' || w[i + 4] == L'\\') &&
+            (w[i + 5] | 32) == L's' && (w[i + 6] | 32) == L't' && (w[i + 7] | 32) == L'y' &&
+            (w[i + 8] | 32) == L'l' && (w[i + 9] | 32) == L'e' && (w[i + 10] | 32) == L's' &&
+            (w[i + 11] == L'/' || w[i + 11] == L'\\')) {
+            return true;
+        }
+    }
+    return false;
+}
+
+inline bool isCssCommentBoundary(const uint8_t* first, const uint8_t* hit) {
+    if (hit == first) return true;
+    uint8_t prev = hit[-1];
+    return prev == '\n' || prev == '\r' || prev == ' ' || prev == '\t' || prev == '}' || prev == ';';
+}
+
+// Strip massive inline base64 CSS sourcemaps in-place before the scheme handler hands the buffer to CEF.
+bool hookLoadResource(void* self, const MsvcWString* url, MsvcByteVector* outVec) {
+    bool ok = g_origLoadResource(self, url, outVec);
+    if (!ok || !outVec || !isFeatureEnabled(OptimizePerf) || !isCssResourceUrl(url)) {
+        return ok;
+    }
+    uint8_t* first = outVec->first;
+    uint8_t* last = outVec->last;
+    if (!first || !last || last < first || outVec->cap < last) return ok;
+
+    constexpr char kTag[] = "/*# sourceMappingURL=data:";
+    constexpr size_t kTagLen = sizeof(kTag) - 1;
+    const size_t total = static_cast<size_t>(last - first);
+    if (total < kTagLen + 2) return ok;
+
+    uint8_t* src = first;
+    uint8_t* dst = first;
+    size_t removed = 0;
+
+    while (src < last) {
+        const size_t rem = static_cast<size_t>(last - src);
+        auto* hit = static_cast<uint8_t*>(memchr(src, '/', rem));
+        if (!hit) {
+            if (dst != src) memmove(dst, src, rem);
+            dst += rem;
+            break;
+        }
+        const size_t tail = static_cast<size_t>(last - hit);
+        if (tail >= kTagLen + 2 && isCssCommentBoundary(first, hit) &&
+            memcmp(hit, kTag, kTagLen) == 0) {
+            uint8_t* endSearch = hit + kTagLen;
+            uint8_t* closeEnd = nullptr;
+            while (endSearch + 1 < last) {
+                auto* star = static_cast<uint8_t*>(
+                    memchr(endSearch, '*', static_cast<size_t>(last - endSearch - 1)));
+                if (!star) break;
+                if (star[1] == '/') {
+                    closeEnd = star + 2;
+                    break;
+                }
+                endSearch = star + 1;
+            }
+            if (closeEnd) {
+                const size_t keep = static_cast<size_t>(hit - src);
+                if (keep > 0 && dst != src) memmove(dst, src, keep);
+                dst += keep;
+                removed += static_cast<size_t>(closeEnd - hit);
+                src = closeEnd;
+                continue;
+            }
+        }
+        const size_t advance = static_cast<size_t>((hit + 1) - src);
+        if (dst != src) memmove(dst, src, advance);
+        dst += advance;
+        src = hit + 1;
+    }
+
+    if (removed > 0) {
+        outVec->last = dst;
+        if (g_shared) {
+            InterlockedIncrement(&g_shared->cssStrippedCount);
+            InterlockedExchangeAdd(&g_shared->cssSavedBytes, static_cast<LONG>(removed));
+        }
+    }
+    return ok;
+}
+
+void hookOnBeforeCmdLine(void* self, const void* processType, void** cmdLineRef) {
+    // Append before calling original because OnBeforeCommandLineProcessing takes CefRefPtr by value
+    // and destroys cmdLineRef on return.
+    if (isFeatureEnabled(OptimizePerf) && cmdLineRef && *cmdLineRef &&
+        g_cefStrCtor && g_cefStrDtor) {
+        const wchar_t* rawCmd = GetCommandLineW();
+        if (!rawCmd || !wcsstr(rawCmd, L"num-raster-threads")) {
+            void* cmdLine = *cmdLineRef;
+            auto** vt = *reinterpret_cast<void***>(cmdLine);
+            if (vt) {
+                alignas(16) uint8_t nameBuf[64] = {};
+                alignas(16) uint8_t valBuf[64] = {};
+                g_cefStrCtor(nameBuf, "num-raster-threads");
+                g_cefStrCtor(valBuf, "2");
+                using AppendSwitchWithValueFn = void (*)(void*, const void*, const void*);
+                reinterpret_cast<AppendSwitchWithValueFn>(vt[0x78 / sizeof(void*)])(cmdLine, nameBuf, valBuf);
+                g_cefStrDtor(valBuf);
+                g_cefStrDtor(nameBuf);
+                if (g_shared) InterlockedIncrement(&g_shared->cmdLinePatched);
+            }
+        }
+    }
+    g_origOnBeforeCmdLine(self, processType, cmdLineRef);
+}
+
 bool patchIatEntry(HMODULE mod, const char* funcName, void* hookFn, void** outOrig) {
     auto* base = reinterpret_cast<uint8_t*>(mod);
     auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(base);
@@ -721,24 +930,24 @@ bool patchIatEntry(HMODULE mod, const char* funcName, void* hookFn, void** outOr
     return false;
 }
 
-uint32_t installCleanupHooks(HMODULE mod, const uint8_t* textBase, size_t textSize) {
+uint32_t installCleanupHooks(HMODULE mod, const uint8_t* imgBase, const uint8_t* textBase, size_t textSize) {
     uint32_t mask = 0;
-    if (uint8_t* addr = scanUniquePattern(
-            textBase, textSize,
+    if (uint8_t* addr = findPattern(
+            imgBase, textBase, textSize, 0x97270,
             "48 89 54 24 10 48 89 4c 24 08 48 81 ec 68 04 00 00 48 8b 05 ?? ?? ?? ??")) {
         if (installDetour(addr, reinterpret_cast<void*>(&hookLogMulti), 17, reinterpret_cast<void**>(&g_origLogMulti))) {
             mask |= PatchBiReports;
         }
     }
-    if (uint8_t* addr = scanUniquePattern(
-            textBase, textSize,
+    if (uint8_t* addr = findPattern(
+            imgBase, textBase, textSize, 0xa0cb0,
             "44 89 4c 24 20 4c 89 44 24 18 48 89 54 24 10 48 89 4c 24 08 48 81 ec b8 05 00 00")) {
         if (installDetour(addr, reinterpret_cast<void*>(&hookBiOnUpload), 15, reinterpret_cast<void**>(&g_origBiOnUpload))) {
             mask |= PatchBiUploads;
         }
     }
-    if (uint8_t* addr = scanUniquePattern(
-            textBase, textSize,
+    if (uint8_t* addr = findPattern(
+            imgBase, textBase, textSize, 0x124e090,
             "48 89 54 24 10 48 89 4c 24 08 55 57 48 81 ec c8 03 00 00 48 8d 6c 24 20 48 8d 7c 24 20 "
             "b9 8a 00 00 00 b8 cc cc cc cc f3 ab 48 8b 8c 24 e8 03 00 00 c7 85 64 03 00 00 00 00 00 00 "
             "48 8d 0d ?? ?? ?? ?? e8 ?? ?? ?? ?? 48 83 3d ?? ?? ?? ?? 00")) {
@@ -756,8 +965,8 @@ uint32_t installCleanupHooks(HMODULE mod, const uint8_t* textBase, size_t textSi
                       reinterpret_cast<void**>(&g_origApmTrigger))) {
         mask |= PatchApmTrigger;
     }
-    if (uint8_t* addr = scanUniquePattern(
-            textBase, textSize,
+    if (uint8_t* addr = findPattern(
+            imgBase, textBase, textSize, 0x17b920,
             "48 89 5c 24 10 48 89 74 24 18 48 89 7c 24 20 55 48 8d ac 24 60 ff ff ff "
             "48 81 ec a0 01 00 00 48 8b 05 ?? ?? ?? ?? 48 33 c4 48 89 85 90 00 00 00 "
             "48 8b d9 33 f6 89 74 24 20 40 38 71 10 74 07 33 c0")) {
@@ -765,8 +974,8 @@ uint32_t installCleanupHooks(HMODULE mod, const uint8_t* textBase, size_t textSi
             mask |= PatchCooper360;
         }
     }
-    if (uint8_t* addr = scanUniquePattern(
-            textBase, textSize,
+    if (uint8_t* addr = findPattern(
+            imgBase, textBase, textSize, 0x10cd600,
             "48 89 4c 24 08 55 57 48 81 ec 08 01 00 00 48 8d 6c 24 20 "
             "48 8d 0d ?? ?? ?? ?? e8 ?? ?? ?? ?? e8 ?? ?? ?? ?? "
             "89 45 04 83 7d 04 04 7d 04 32 c0 eb 02 b0 01")) {
@@ -775,8 +984,8 @@ uint32_t installCleanupHooks(HMODULE mod, const uint8_t* textBase, size_t textSi
         }
     }
     // Re-enable Chromium window occlusion throttling by skipping ",CalculateNativeWinOcclusion" append.
-    if (uint8_t* addr = scanUniquePattern(
-            textBase, textSize,
+    if (uint8_t* addr = findPattern(
+            imgBase, textBase, textSize, 0xd93f82,
             "48 8d 15 ?? ?? ?? ?? 48 8d 4d 48 e8 ?? ?? ?? ?? "
             "48 8d 55 48 48 8d 8d 18 0c 00 00 e8 ?? ?? ?? ?? 90 "
             "48 8d 15 ?? ?? ?? ?? 48 8d 8d 48 0c 00 00")) {
@@ -790,8 +999,8 @@ uint32_t installCleanupHooks(HMODULE mod, const uint8_t* textBase, size_t textSi
             }
         }
     }
-    if (uint8_t* addr = scanUniquePattern(
-            textBase, textSize,
+    if (uint8_t* addr = findPattern(
+            imgBase, textBase, textSize, 0x7f020,
             "48 89 5c 24 10 48 89 74 24 18 57 48 81 ec 70 01 00 00 "
             "33 ff 48 8b f1 89 bc 24 80 01 00 00 e8 ?? ?? ?? ?? "
             "85 c0 0f 8f 86 00 00 00 bf 01 00 00 00")) {
@@ -799,16 +1008,16 @@ uint32_t installCleanupHooks(HMODULE mod, const uint8_t* textBase, size_t textSi
             mask |= PatchPerfMonitor;
         }
     }
-    if (uint8_t* addr = scanUniquePattern(
-            textBase, textSize,
+    if (uint8_t* addr = findPattern(
+            imgBase, textBase, textSize, 0x19f340,
             "48 89 5c 24 10 48 89 74 24 18 48 89 7c 24 20 55 41 56 41 57 "
             "48 8d ac 24 30 fe ff ff 48 81 ec d0 02 00 00")) {
         if (installDetour(addr, reinterpret_cast<void*>(&hookApmWrapperInit), 15, reinterpret_cast<void**>(&g_origApmWrapperInit))) {
             mask |= PatchApmInit;
         }
     }
-    if (uint8_t* execAddr = scanUniquePattern(
-            textBase, textSize,
+    if (uint8_t* execAddr = findPattern(
+            imgBase, textBase, textSize, 0x8fcf80,
             "48 89 5c 24 10 48 89 74 24 18 57 48 83 ec 30 "
             "48 8b 19 48 8b f2 48 8b f9 48 85 db 75")) {
         g_sqlExecTimeout = reinterpret_cast<SqlExecTimeoutFn>(execAddr);
@@ -820,8 +1029,8 @@ uint32_t installCleanupHooks(HMODULE mod, const uint8_t* textBase, size_t textSi
         }
     }
     if (g_sqlExecTimeout) {
-        if (uint8_t* addr = scanUniquePattern(
-                textBase, textSize,
+        if (uint8_t* addr = findPattern(
+                imgBase, textBase, textSize, 0x8fe080,
                 "48 89 5c 24 18 48 89 74 24 20 55 57 41 54 41 56 41 57 "
                 "48 8b ec 48 81 ec 80 00 00 00 48 8b 05 ?? ?? ?? ?? "
                 "48 33 c4 48 89 45 f8 45 33 e4 45 8b f0 4c 8b fa 48 8b f9 4c 39 21 0f 85")) {
@@ -831,8 +1040,8 @@ uint32_t installCleanupHooks(HMODULE mod, const uint8_t* textBase, size_t textSi
         }
     }
     if (g_sqliteExec) {
-        if (uint8_t* addr = scanUniquePattern(
-                textBase, textSize,
+        if (uint8_t* addr = findPattern(
+                imgBase, textBase, textSize, 0x12d4700,
                 "48 89 54 24 10 48 89 4c 24 08 55 57 48 81 ec 98 05 00 00 "
                 "48 8d 6c 24 30 48 8d 7c 24 30 b9 fa 00 00 00 b8 cc cc cc cc f3 ab "
                 "48 8b 8c 24 b8 05 00 00 48 8b 05 ?? ?? ?? ?? 48 33 c5 "
@@ -845,11 +1054,47 @@ uint32_t installCleanupHooks(HMODULE mod, const uint8_t* textBase, size_t textSi
             }
         }
     }
+    if (uint8_t* addr = findPattern(
+            imgBase, textBase, textSize, 0xd64190,
+            "4c 89 44 24 18 48 89 54 24 10 48 89 4c 24 08 55 57 b8 d8 1a 00 00 "
+            "e8 ?? ?? ?? ?? 48 2b e0 48 8d 6c 24 40 48 8d 7c 24 40 b9 26 05 00 00")) {
+        if (installDetour(addr, reinterpret_cast<void*>(&hookLoadResource), 15, reinterpret_cast<void**>(&g_origLoadResource))) {
+            mask |= PatchCssSourcemap;
+        }
+    }
+    // Pin OnBeforeCommandLineProcessing strictly to the verified build RVA since helper call offsets
+    // and CefCommandLine vtable slot +0x78 are build-specific.
+    {
+        int16_t cmdBytes[64];
+        size_t cmdLen = parsePattern(
+            "4c 89 44 24 18 48 89 54 24 10 48 89 4c 24 08 55 57 b8 08 10 00 00 "
+            "e8 ?? ?? ?? ?? 48 2b e0 48 8d 6c 24 20 48 8d 7c 24 20 b9 da 02 00 00",
+            cmdBytes, sizeof(cmdBytes) / sizeof(cmdBytes[0]));
+        const uint8_t* cand = imgBase + 0xd93700;
+        if (cmdLen > 0 && cand >= textBase && cand + 0xB60 <= textBase + textSize &&
+            matchPatternAt(cand, cmdBytes, cmdLen) &&
+            cand[0xB02] == 0xE8 && cand[0xB59] == 0xE8) {
+            int32_t relCtor = 0, relDtor = 0;
+            memcpy(&relCtor, cand + 0xB03, sizeof(relCtor));
+            memcpy(&relDtor, cand + 0xB5A, sizeof(relDtor));
+            const uint8_t* ctor = cand + 0xB02 + 5 + relCtor;
+            const uint8_t* dtor = cand + 0xB59 + 5 + relDtor;
+            if (ctor == imgBase + 0x650f0 && dtor == imgBase + 0x64f70) {
+                g_cefStrCtor = reinterpret_cast<CefStrCtorFn>(const_cast<uint8_t*>(ctor));
+                g_cefStrDtor = reinterpret_cast<CefStrDtorFn>(const_cast<uint8_t*>(dtor));
+                if (installDetour(const_cast<uint8_t*>(cand), reinterpret_cast<void*>(&hookOnBeforeCmdLine), 15,
+                                  reinterpret_cast<void**>(&g_origOnBeforeCmdLine))) {
+                    mask |= PatchCmdLine;
+                }
+            }
+        }
+    }
     return mask;
 }
 
 // Find the host module by its audio engine signature.
 bool tryInstallInModule(HMODULE mod) {
+    const uint8_t* imgBase = reinterpret_cast<const uint8_t*>(mod);
     const uint8_t* textBase = nullptr;
     size_t textSize = 0;
     if (!getModuleTextSection(mod, textBase, textSize) || textSize < 4 * 1024 * 1024) {
@@ -857,8 +1102,8 @@ bool tryInstallInModule(HMODULE mod) {
     }
 
     // Anchor on the unique double-/1000.0 site in AudioDecoder::ReadFrame.
-    uint8_t* readFrameSite = scanUniquePattern(
-        textBase, textSize,
+    uint8_t* readFrameSite = findPattern(
+        imgBase, textBase, textSize, 0x1047d16,
         "48 8b 85 ?? ?? 00 00 f2 0f 10 80 88 00 00 00 f2 0f 5e 05 ?? ?? ?? ?? f2 0f 11 85 ?? ?? 00 00 48 8b 85 ?? ?? 00 00 48 63 40 60");
     if (!readFrameSite) return false;
 
@@ -871,8 +1116,8 @@ bool tryInstallInModule(HMODULE mod) {
     memset(g_patchReadFrameDiv.patched, 0x90, 8);
 
     // 2. Patch AudioStream::DecodeLoop field_0x68 JE (2-byte JE at +17 -> NOP).
-    if (uint8_t* decodeLoopSite = scanUniquePattern(
-            textBase, textSize,
+    if (uint8_t* decodeLoopSite = findPattern(
+            imgBase, textBase, textSize, 0x10a7c24,
             "83 78 6c 00 74 ?? 48 8b 85 ?? ?? 00 00 83 78 68 00 74 ?? 48 8b 85 ?? ?? 00 00 48 83 c0 30 48 8b c8 e8 ?? ?? ?? ?? 48 8b c8 e8 ?? ?? ?? ?? f2 0f 11 85")) {
         g_patchDecodeLoopPts.addr = decodeLoopSite + 17;
         g_patchDecodeLoopPts.len = 2;
@@ -881,8 +1126,8 @@ bool tryInstallInModule(HMODULE mod) {
     }
 
     // 3. Hook AudioStream::Seek (20-byte clean prologue).
-    if (uint8_t* addr = scanUniquePattern(
-            textBase, textSize,
+    if (uint8_t* addr = findPattern(
+            imgBase, textBase, textSize, 0x10a7de0,
             "f2 0f 11 4c 24 10 48 89 4c 24 08 55 57 48 81 ec 28 01 00 00 48 8d 6c 24 20 48 8d 0d ?? ?? ?? ?? e8 ?? ?? ?? ?? 48 8b 85 20 01 00 00 48 83 c0 38 48 8b c8 e8")) {
         if (installDetour(addr, reinterpret_cast<void*>(&hookStreamSeek), 20, reinterpret_cast<void**>(&g_origStreamSeek))) {
             mask |= PatchStreamSeek;
@@ -890,8 +1135,8 @@ bool tryInstallInModule(HMODULE mod) {
     }
 
     // 4. Hook AudioStream::CheckSeek (15-byte clean prologue).
-    if (uint8_t* addr = scanUniquePattern(
-            textBase, textSize,
+    if (uint8_t* addr = findPattern(
+            imgBase, textBase, textSize, 0x10a6050,
             "4c 89 44 24 18 48 89 54 24 10 48 89 4c 24 08 55 57 48 81 ec 08 01 00 00 48 8d 6c 24 20 48 8d 0d ?? ?? ?? ?? e8 ?? ?? ?? ?? 48 8b 85 00 01 00 00 83 78 40 01 0f 85")) {
         if (installDetour(addr, reinterpret_cast<void*>(&hookStreamCheckSeek), 15, reinterpret_cast<void**>(&g_origStreamCheckSeek))) {
             mask |= PatchStreamCheck;
@@ -899,8 +1144,8 @@ bool tryInstallInModule(HMODULE mod) {
     }
 
     // 5. Hook DirectSound::Reset (14-byte clean prologue).
-    if (uint8_t* addr = scanUniquePattern(
-            textBase, textSize,
+    if (uint8_t* addr = findPattern(
+            imgBase, textBase, textSize, 0x107bdd0,
             "48 89 4c 24 08 55 57 48 81 ec 78 02 00 00 48 8d 6c 24 20 c7 85 24 02 00 00 00 00 00 00 48 8d 0d ?? ?? ?? ?? e8 ?? ?? ?? ?? 48 8b 85 70 02 00 00 48 c7 80 68 01 00 00 00 00 00 00")) {
         if (installDetour(addr, reinterpret_cast<void*>(&hookDsReset), 14, reinterpret_cast<void**>(&g_origDsReset))) {
             mask |= PatchDsReset;
@@ -908,8 +1153,8 @@ bool tryInstallInModule(HMODULE mod) {
     }
 
     // 6. Hook DirectSound::WaitPlay (14-byte clean prologue).
-    if (uint8_t* addr = scanUniquePattern(
-            textBase, textSize,
+    if (uint8_t* addr = findPattern(
+            imgBase, textBase, textSize, 0x107ce40,
             "48 89 4c 24 08 55 57 48 81 ec b8 03 00 00 48 8d 6c 24 20 48 8d 7c 24 20 b9 86 00 00 00 b8 cc cc cc cc f3 ab 48 8b 8c 24 d8 03 00 00 c7 85 64 03 00 00 00 00 00 00 48 8d 0d ?? ?? ?? ?? e8 ?? ?? ?? ?? 48 8b 85 b0 03 00 00 48 83 b8 48 01 00 00 00")) {
         if (installDetour(addr, reinterpret_cast<void*>(&hookDsWaitPlay), 14, reinterpret_cast<void**>(&g_origDsWaitPlay))) {
             mask |= PatchDsWaitPlay;
@@ -917,8 +1162,8 @@ bool tryInstallInModule(HMODULE mod) {
     }
 
     // 7. Hook DirectSound::Write (16-byte clean prologue).
-    if (uint8_t* addr = scanUniquePattern(
-            textBase, textSize,
+    if (uint8_t* addr = findPattern(
+            imgBase, textBase, textSize, 0x107b7e0,
             "f2 0f 11 5c 24 20 44 89 44 24 18 48 89 54 24 10 48 89 4c 24 08 55 57 48 81 ec 08 01 00 00 48 8d 6c 24 20 48 8d 0d ?? ?? ?? ?? e8 ?? ?? ?? ?? f2 0f 10 9d 18 01 00 00 44 8b 85 10 01 00 00 48 8b 95 08 01 00 00 48 8b 8d 00 01 00 00 e8")) {
         if (installDetour(addr, reinterpret_cast<void*>(&hookDsWrite), 16, reinterpret_cast<void**>(&g_origDsWrite))) {
             mask |= PatchDsWrite;
@@ -926,8 +1171,8 @@ bool tryInstallInModule(HMODULE mod) {
     }
 
     // 8. Hook Wasapi::Reset (14-byte clean prologue).
-    if (uint8_t* addr = scanUniquePattern(
-            textBase, textSize,
+    if (uint8_t* addr = findPattern(
+            imgBase, textBase, textSize, 0x108a2b0,
             "48 89 4c 24 08 55 57 48 81 ec f8 00 00 00 48 8d 6c 24 20 48 8d 0d ?? ?? ?? ?? e8 ?? ?? ?? ?? 48 8b 85 f0 00 00 00 48 8b 00 48 8b 8d f0 00 00 00 ff 90 b0 00 00 00 83 f8 02 75 ?? 48 8b 85 f0 00 00 00 48 05 68 01 00 00")) {
         if (installDetour(addr, reinterpret_cast<void*>(&hookWasapiReset), 14, reinterpret_cast<void**>(&g_origWasapiReset))) {
             mask |= PatchWasapiReset;
@@ -935,15 +1180,15 @@ bool tryInstallInModule(HMODULE mod) {
     }
 
     // 9. Hook Wasapi::GetPosition (14-byte clean prologue).
-    if (uint8_t* addr = scanUniquePattern(
-            textBase, textSize,
+    if (uint8_t* addr = findPattern(
+            imgBase, textBase, textSize, 0x1087190,
             "48 89 4c 24 08 55 57 48 81 ec e8 00 00 00 48 8d 6c 24 20 48 8d 0d ?? ?? ?? ?? e8 ?? ?? ?? ?? 48 8b 85 e0 00 00 00 48 8b 00 48 8b 8d e0 00 00 00 ff 90 b0 00 00 00 83 f8 03 75 04 33 c0 eb 0e 48 8b 85 e0 00 00 00 48 8b 80 b8 01 00 00")) {
         if (installDetour(addr, reinterpret_cast<void*>(&hookWasapiGetPos), 14, reinterpret_cast<void**>(&g_origWasapiGetPos))) {
             mask |= PatchWasapiGetPos;
         }
     }
 
-    mask |= installCleanupHooks(mod, textBase, textSize);
+    mask |= installCleanupHooks(mod, imgBase, textBase, textSize);
     EnterCriticalSection(&g_patchLock);
     g_basePatchMask = mask;
     g_installMaskReady = true;
@@ -1008,7 +1253,8 @@ char* __cdecl apiControl(void** args) {
             "\"optimizePerf\":%s,\"optimizeStorage\":%s,"
             "\"biBlockedCount\":%ld,\"biUploadBlockedCount\":%ld,\"apmBlockedCount\":%ld,"
             "\"vipBlockedCount\":%ld,\"pushBlockedCount\":%ld,\"cooperBlockedCount\":%ld,\"p2pBlockedCount\":%ld,"
-            "\"perfMonBlockedCount\":%ld,\"apmInitBlockedCount\":%ld,\"sqlWalCount\":%ld,\"webDbWalCount\":%ld}",
+            "\"perfMonBlockedCount\":%ld,\"apmInitBlockedCount\":%ld,\"sqlWalCount\":%ld,\"webDbWalCount\":%ld,"
+            "\"cssStrippedCount\":%ld,\"cssSavedKB\":%ld,\"cmdLinePatched\":%ld}",
             sharedValue(g_shared->mainReady) ? "true" : "false",
             (disabled & FixLyricTiming) ? "false" : "true",
             sharedValue(g_shared->patchMask),
@@ -1033,7 +1279,10 @@ char* __cdecl apiControl(void** args) {
             sharedValue(g_shared->perfMonBlockedCount),
             sharedValue(g_shared->apmInitBlockedCount),
             sharedValue(g_shared->sqlWalCount),
-            sharedValue(g_shared->webDbWalCount));
+            sharedValue(g_shared->webDbWalCount),
+            sharedValue(g_shared->cssStrippedCount),
+            sharedValue(g_shared->cssSavedBytes) / 1024,
+            sharedValue(g_shared->cmdLinePatched));
     } else {
         snprintf(g_retBuf, sizeof(g_retBuf), "{\"ok\":false}");
     }
@@ -1060,6 +1309,11 @@ extern "C" __declspec(dllexport) int __cdecl BetterNCMPluginMain(PluginAPI* api)
     if (!initSharedState()) return -1;
 
     if (api->processType & ProcMain) {
+        // Keep the DLL pinned for process lifetime once host detours and IAT hooks point into it.
+        HMODULE pinned = nullptr;
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+            reinterpret_cast<LPCWSTR>(&BetterNCMPluginMain), &pinned);
         if (!scanProcessModulesAndInstall()) {
             HANDLE th = CreateThread(nullptr, 0, lateInstallThread, nullptr, 0, nullptr);
             if (th) CloseHandle(th);
