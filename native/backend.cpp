@@ -68,6 +68,12 @@ enum PatchBit : uint32_t {
     PatchCmdLine        = 1u << 22,
 };
 
+constexpr uint32_t kStreamPatches = PatchReadFrameDiv | PatchDecodeLoopPts | PatchStreamSeek | PatchStreamCheck;
+constexpr uint32_t kDirectSoundPatches = PatchDsReset | PatchDsWaitPlay | PatchDsWrite;
+constexpr uint32_t kWasapiPatches = PatchWasapiReset | PatchWasapiGetPos;
+constexpr uint32_t kExpectedPatches = (PatchCmdLine << 1) - 1;
+std::atomic<uint32_t> g_audioPatchMask{0};
+
 enum FeatureBit : LONG {
     FixLyricTiming   = 1 << 0,
     BlockTelemetry   = 1 << 1,
@@ -125,7 +131,7 @@ struct BytePatch {
 
 BytePatch g_patchReadFrameDiv;
 BytePatch g_patchDecodeLoopPts;
-std::atomic<bool> g_bytePatchesDesired{false};
+std::atomic<bool> g_bytePatchesActive{false};
 std::atomic<bool> g_bytePatchesDirty{false};
 uint32_t g_basePatchMask = 0;
 bool g_installMaskReady = false;
@@ -203,8 +209,14 @@ bool isFeatureEnabled(FeatureBit feature) {
     return g_shared && !(sharedValue(g_shared->disabledFeatures) & feature);
 }
 
-inline bool isLyricTimingEnabled() {
-    return isFeatureEnabled(FixLyricTiming);
+inline bool wantsLyricTiming(uint32_t devicePatches = 0) {
+    const uint32_t required = kStreamPatches | devicePatches;
+    return (g_audioPatchMask.load(std::memory_order_acquire) & required) == required &&
+        isFeatureEnabled(FixLyricTiming);
+}
+
+inline bool isLyricTimingEnabled(uint32_t devicePatches = 0) {
+    return wantsLyricTiming(devicePatches) && g_bytePatchesActive.load(std::memory_order_acquire);
 }
 
 size_t parsePattern(const char* pattern, int16_t* bytes, size_t maxLen) {
@@ -376,18 +388,20 @@ bool applyBytePatch(BytePatch& patch, bool want) {
 
 uint32_t syncBytePatches() {
     EnterCriticalSection(&g_patchLock);
-    bool want = isLyricTimingEnabled();
+    bool want = wantsLyricTiming();
     bool ok1 = applyBytePatch(g_patchReadFrameDiv, want);
-    bool ok2 = applyBytePatch(g_patchDecodeLoopPts, want);
-    if (ok1 && ok2) {
-        g_bytePatchesDesired.store(want, std::memory_order_release);
-        g_bytePatchesDirty.store(false, std::memory_order_release);
-    } else {
-        g_bytePatchesDirty.store(true, std::memory_order_release);
+    bool ok2 = (!want || ok1) && applyBytePatch(g_patchDecodeLoopPts, want);
+    if (want && !ok2) {
+        applyBytePatch(g_patchReadFrameDiv, false);
+        applyBytePatch(g_patchDecodeLoopPts, false);
     }
+    g_bytePatchesActive.store(want && ok1 && ok2, std::memory_order_release);
+    g_bytePatchesDirty.store(!ok1 || !ok2, std::memory_order_release);
     uint32_t byteMask = 0;
-    if (g_patchReadFrameDiv.addr && (!want || g_patchReadFrameDiv.active)) byteMask |= PatchReadFrameDiv;
-    if (g_patchDecodeLoopPts.addr && (!want || g_patchDecodeLoopPts.active)) byteMask |= PatchDecodeLoopPts;
+    if ((g_audioPatchMask.load(std::memory_order_acquire) & kStreamPatches) == kStreamPatches &&
+        ok1 && ok2) {
+        byteMask = PatchReadFrameDiv | PatchDecodeLoopPts;
+    }
     if (g_shared && g_installMaskReady) {
         InterlockedExchange(&g_shared->patchMask, static_cast<LONG>(g_basePatchMask | byteMask));
     }
@@ -484,7 +498,7 @@ void hookStreamSeek(void* self, double sec) {
 
 void hookStreamCheckSeek(void* self, void* outFlag, void* outMs) {
     if (g_bytePatchesDirty.load(std::memory_order_acquire) ||
-        isLyricTimingEnabled() != g_bytePatchesDesired.load(std::memory_order_acquire)) {
+        wantsLyricTiming() != g_bytePatchesActive.load(std::memory_order_acquire)) {
         syncBytePatches();
     }
     auto* bytes = static_cast<uint8_t*>(self);
@@ -496,7 +510,7 @@ void hookStreamCheckSeek(void* self, void* outFlag, void* outMs) {
 }
 
 int hookDsReset(void* self) {
-    if (!isLyricTimingEnabled()) {
+    if (!isLyricTimingEnabled(kDirectSoundPatches)) {
         return g_origDsReset(self);
     }
     auto* bytes = static_cast<uint8_t*>(self);
@@ -525,7 +539,7 @@ int hookDsReset(void* self) {
 }
 
 int hookDsWaitPlay(void* self) {
-    if (isLyricTimingEnabled() && g_dsNeedsRestart.load(std::memory_order_acquire)) {
+    if (g_dsNeedsRestart.load(std::memory_order_acquire)) {
         // Buffer is intentionally stopped and empty while waiting for the first post-seek write.
         return 0;
     }
@@ -533,11 +547,12 @@ int hookDsWaitPlay(void* self) {
 }
 
 int hookDsWrite(void* self, const void* data, int size, double speed) {
-    if (!isLyricTimingEnabled()) {
+    bool timingEnabled = isLyricTimingEnabled(kDirectSoundPatches);
+    if (!timingEnabled && !g_dsNeedsRestart.load(std::memory_order_acquire)) {
         return g_origDsWrite(self, data, size, speed);
     }
     // Discard any stale pre-seek PCM buffer still held by the device thread during an active seek.
-    if (g_seekInProgress.load(std::memory_order_acquire)) {
+    if (timingEnabled && g_seekInProgress.load(std::memory_order_acquire)) {
         uint64_t elapsed = GetTickCount64() - g_seekStartTick.load(std::memory_order_acquire);
         if (elapsed < 1500) {
             if (g_shared) InterlockedIncrement(&g_shared->staleDropCount);
@@ -569,7 +584,7 @@ int hookDsWrite(void* self, const void* data, int size, double speed) {
 
 int hookWasapiReset(void* self) {
     int ret = g_origWasapiReset(self);
-    if (isLyricTimingEnabled()) {
+    if (isLyricTimingEnabled(kWasapiPatches)) {
         auto* bytes = static_cast<uint8_t*>(self);
         *reinterpret_cast<uint64_t*>(bytes + 0x1b8) = 0; // position_us (missed by stock Reset)
         *reinterpret_cast<uint64_t*>(bytes + 0x1c0) = 0; // bytes_written
@@ -579,7 +594,7 @@ int hookWasapiReset(void* self) {
 }
 
 uint64_t hookWasapiGetPos(void* self) {
-    if (!isLyricTimingEnabled()) {
+    if (!isLyricTimingEnabled(kWasapiPatches)) {
         return g_origWasapiGetPos(self);
     }
     auto* bytes = static_cast<uint8_t*>(self);
@@ -901,14 +916,14 @@ void hookOnBeforeCmdLine(void* self, const void* processType, void** cmdLineRef)
     g_origOnBeforeCmdLine(self, processType, cmdLineRef);
 }
 
-bool patchIatEntry(HMODULE mod, const char* funcName, void* hookFn, void** outOrig) {
+IMAGE_THUNK_DATA64* findIatEntry(HMODULE mod, const char* funcName) {
     auto* base = reinterpret_cast<uint8_t*>(mod);
     auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(base);
-    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return false;
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return nullptr;
     auto* nt = reinterpret_cast<IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
-    if (nt->Signature != IMAGE_NT_SIGNATURE) return false;
+    if (nt->Signature != IMAGE_NT_SIGNATURE) return nullptr;
     auto& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
-    if (!dir.VirtualAddress || !dir.Size) return false;
+    if (!dir.VirtualAddress || !dir.Size) return nullptr;
 
     auto* desc = reinterpret_cast<IMAGE_IMPORT_DESCRIPTOR*>(base + dir.VirtualAddress);
     for (; desc->Name; ++desc) {
@@ -918,16 +933,21 @@ bool patchIatEntry(HMODULE mod, const char* funcName, void* hookFn, void** outOr
         for (; ilt->u1.AddressOfData; ++ilt, ++iat) {
             if (IMAGE_SNAP_BY_ORDINAL64(ilt->u1.Ordinal)) continue;
             auto* byName = reinterpret_cast<IMAGE_IMPORT_BY_NAME*>(base + ilt->u1.AddressOfData);
-            if (strcmp(byName->Name, funcName) != 0) continue;
-            DWORD oldProt = 0;
-            if (!VirtualProtect(&iat->u1.Function, sizeof(void*), PAGE_READWRITE, &oldProt)) return false;
-            *outOrig = reinterpret_cast<void*>(iat->u1.Function);
-            InterlockedExchangePointer(reinterpret_cast<PVOID volatile*>(&iat->u1.Function), hookFn);
-            VirtualProtect(&iat->u1.Function, sizeof(void*), oldProt, &oldProt);
-            return true;
+            if (strcmp(byName->Name, funcName) == 0) return iat;
         }
     }
-    return false;
+    return nullptr;
+}
+
+bool patchIatEntry(HMODULE mod, const char* funcName, void* hookFn, void** outOrig) {
+    IMAGE_THUNK_DATA64* entry = findIatEntry(mod, funcName);
+    if (!entry) return false;
+    DWORD oldProt = 0;
+    if (!VirtualProtect(&entry->u1.Function, sizeof(void*), PAGE_READWRITE, &oldProt)) return false;
+    *outOrig = reinterpret_cast<void*>(entry->u1.Function);
+    InterlockedExchangePointer(reinterpret_cast<PVOID volatile*>(&entry->u1.Function), hookFn);
+    VirtualProtect(&entry->u1.Function, sizeof(void*), oldProt, &oldProt);
+    return true;
 }
 
 uint32_t installCleanupHooks(HMODULE mod, const uint8_t* imgBase, const uint8_t* textBase, size_t textSize) {
@@ -1021,11 +1041,28 @@ uint32_t installCleanupHooks(HMODULE mod, const uint8_t* imgBase, const uint8_t*
             "48 89 5c 24 10 48 89 74 24 18 57 48 83 ec 30 "
             "48 8b 19 48 8b f2 48 8b f9 48 85 db 75")) {
         g_sqlExecTimeout = reinterpret_cast<SqlExecTimeoutFn>(execAddr);
-        // Decode the direct rel32 call to sqlite3_exec at +0x68 inside ExecuteWithTimeout.
-        if (execAddr[0x68] == 0xE8) {
+        // Check the argument setup and callee before using the interior SQLite call.
+        constexpr uint8_t sqlCallSetup[] = {
+            0x48, 0xc7, 0x44, 0x24, 0x20, 0x00, 0x00, 0x00, 0x00,
+            0x45, 0x33, 0xc0, 0x48, 0x8b, 0xd6, 0xe8
+        };
+        constexpr uint8_t sqliteExecEntry[] = {
+            0x4c, 0x89, 0x4c, 0x24, 0x20, 0x4c, 0x89, 0x44, 0x24, 0x18, 0x48, 0x89, 0x4c, 0x24, 0x08,
+            0x53, 0x55, 0x56, 0x57, 0x41, 0x55, 0x41, 0x56, 0x48, 0x81, 0xec, 0x88, 0x00, 0x00, 0x00
+        };
+        const uint8_t* textEnd = textBase + textSize;
+        constexpr size_t callEnd = 0x68 + 5;
+        if (static_cast<size_t>(textEnd - execAddr) >= callEnd &&
+            memcmp(execAddr + callEnd - sizeof(int32_t) - sizeof(sqlCallSetup), sqlCallSetup, sizeof(sqlCallSetup)) == 0) {
             int32_t rel = 0;
             memcpy(&rel, execAddr + 0x69, sizeof(rel));
-            g_sqliteExec = reinterpret_cast<SqliteExecFn>(execAddr + 0x68 + 5 + rel);
+            const intptr_t targetOffset = (execAddr + callEnd - textBase) + rel;
+            if (targetOffset >= 0 && static_cast<size_t>(targetOffset) <= textSize - sizeof(sqliteExecEntry)) {
+                const uint8_t* target = textBase + targetOffset;
+                if (memcmp(target, sqliteExecEntry, sizeof(sqliteExecEntry)) == 0) {
+                    g_sqliteExec = reinterpret_cast<SqliteExecFn>(target);
+                }
+            }
         }
     }
     if (g_sqlExecTimeout) {
@@ -1092,21 +1129,13 @@ uint32_t installCleanupHooks(HMODULE mod, const uint8_t* imgBase, const uint8_t*
     return mask;
 }
 
-// Find the host module by its audio engine signature.
-bool tryInstallInModule(HMODULE mod) {
-    const uint8_t* imgBase = reinterpret_cast<const uint8_t*>(mod);
-    const uint8_t* textBase = nullptr;
-    size_t textSize = 0;
-    if (!getModuleTextSection(mod, textBase, textSize) || textSize < 4 * 1024 * 1024) {
-        return false;
-    }
-
-    // Anchor on the unique double-/1000.0 site in AudioDecoder::ReadFrame.
-    uint8_t* readFrameSite = findPattern(
-        imgBase, textBase, textSize, 0x1047d16,
-        "48 8b 85 ?? ?? 00 00 f2 0f 10 80 88 00 00 00 f2 0f 5e 05 ?? ?? ?? ?? f2 0f 11 85 ?? ?? 00 00 48 8b 85 ?? ?? 00 00 48 63 40 60");
-    if (!readFrameSite) return false;
-
+uint32_t installAudioHooks(const uint8_t* imgBase, const uint8_t* textBase, size_t textSize,
+                           uint8_t* readFrameSite) {
+    if (!readFrameSite) return 0;
+    uint8_t* decodeLoopSite = findPattern(
+        imgBase, textBase, textSize, 0x10a7c24,
+        "83 78 6c 00 74 ?? 48 8b 85 ?? ?? 00 00 83 78 68 00 74 ?? 48 8b 85 ?? ?? 00 00 48 83 c0 30 48 8b c8 e8 ?? ?? ?? ?? 48 8b c8 e8 ?? ?? ?? ?? f2 0f 11 85");
+    if (!decodeLoopSite) return 0;
     uint32_t mask = 0;
 
     // 1. Patch AudioDecoder::ReadFrame double / 1000.0 (8-byte DIVSD at +15 -> NOP).
@@ -1116,14 +1145,10 @@ bool tryInstallInModule(HMODULE mod) {
     memset(g_patchReadFrameDiv.patched, 0x90, 8);
 
     // 2. Patch AudioStream::DecodeLoop field_0x68 JE (2-byte JE at +17 -> NOP).
-    if (uint8_t* decodeLoopSite = findPattern(
-            imgBase, textBase, textSize, 0x10a7c24,
-            "83 78 6c 00 74 ?? 48 8b 85 ?? ?? 00 00 83 78 68 00 74 ?? 48 8b 85 ?? ?? 00 00 48 83 c0 30 48 8b c8 e8 ?? ?? ?? ?? 48 8b c8 e8 ?? ?? ?? ?? f2 0f 11 85")) {
-        g_patchDecodeLoopPts.addr = decodeLoopSite + 17;
-        g_patchDecodeLoopPts.len = 2;
-        memcpy(g_patchDecodeLoopPts.orig, g_patchDecodeLoopPts.addr, 2);
-        memset(g_patchDecodeLoopPts.patched, 0x90, 2);
-    }
+    g_patchDecodeLoopPts.addr = decodeLoopSite + 17;
+    g_patchDecodeLoopPts.len = 2;
+    memcpy(g_patchDecodeLoopPts.orig, g_patchDecodeLoopPts.addr, 2);
+    memset(g_patchDecodeLoopPts.patched, 0x90, 2);
 
     // 3. Hook AudioStream::Seek (20-byte clean prologue).
     if (uint8_t* addr = findPattern(
@@ -1142,6 +1167,7 @@ bool tryInstallInModule(HMODULE mod) {
             mask |= PatchStreamCheck;
         }
     }
+    if ((mask & (PatchStreamSeek | PatchStreamCheck)) != (PatchStreamSeek | PatchStreamCheck)) return mask;
 
     // 5. Hook DirectSound::Reset (14-byte clean prologue).
     if (uint8_t* addr = findPattern(
@@ -1188,6 +1214,24 @@ bool tryInstallInModule(HMODULE mod) {
         }
     }
 
+    g_audioPatchMask.store(mask | PatchReadFrameDiv | PatchDecodeLoopPts, std::memory_order_release);
+    return mask;
+}
+
+bool tryInstallInModule(HMODULE mod) {
+    const uint8_t* imgBase = reinterpret_cast<const uint8_t*>(mod);
+    const uint8_t* textBase = nullptr;
+    size_t textSize = 0;
+    if (!getModuleTextSection(mod, textBase, textSize) || textSize < 4 * 1024 * 1024) return false;
+
+    uint8_t* readFrameSite = findPattern(
+        imgBase, textBase, textSize, 0x1047d16,
+        "48 8b 85 ?? ?? 00 00 f2 0f 10 80 88 00 00 00 f2 0f 5e 05 ?? ?? ?? ?? f2 0f 11 85 ?? ?? 00 00 48 8b 85 ?? ?? 00 00 48 63 40 60");
+    // Recognize the host even if an upgrade changes the audio engine.
+    if (!readFrameSite && !(findIatEntry(mod, "apm_report_network_perf") &&
+                            findIatEntry(mod, "apm_trigger_report_data"))) return false;
+
+    uint32_t mask = installAudioHooks(imgBase, textBase, textSize, readFrameSite);
     mask |= installCleanupHooks(mod, imgBase, textBase, textSize);
     EnterCriticalSection(&g_patchLock);
     g_basePatchMask = mask;
@@ -1245,9 +1289,10 @@ char* __cdecl apiControl(void** args) {
             }
         }
         const LONG disabled = sharedValue(g_shared->disabledFeatures);
+        const LONG patches = sharedValue(g_shared->patchMask);
         snprintf(
             g_retBuf, sizeof(g_retBuf),
-            "{\"ok\":true,\"mainReady\":%s,\"fixLyricTiming\":%s,\"patches\":%ld,\"seeks\":%ld,"
+            "{\"ok\":true,\"mainReady\":%s,\"fixLyricTiming\":%s,\"patches\":%ld,\"missingPatches\":%lu,\"seeks\":%ld,"
             "\"dsResets\":%ld,\"staleDrops\":%ld,\"wasapiResets\":%ld,\"wasapiPos\":%ld,"
             "\"blockTelemetry\":%s,\"blockPromoPopups\":%s,\"blockPushToasts\":%s,\"blockP2P\":%s,"
             "\"optimizePerf\":%s,\"optimizeStorage\":%s,"
@@ -1257,7 +1302,8 @@ char* __cdecl apiControl(void** args) {
             "\"cssStrippedCount\":%ld,\"cssSavedKB\":%ld,\"cmdLinePatched\":%ld}",
             sharedValue(g_shared->mainReady) ? "true" : "false",
             (disabled & FixLyricTiming) ? "false" : "true",
-            sharedValue(g_shared->patchMask),
+            patches,
+            static_cast<unsigned long>(kExpectedPatches & ~static_cast<uint32_t>(patches)),
             sharedValue(g_shared->seekCount),
             sharedValue(g_shared->dsResetCount),
             sharedValue(g_shared->staleDropCount),

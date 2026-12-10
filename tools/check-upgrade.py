@@ -1,0 +1,94 @@
+"""Check the manifest's literal replacements against an installed web package."""
+
+import argparse
+import json
+import os
+import subprocess
+from html.parser import HTMLParser
+from pathlib import Path
+from zipfile import ZipFile
+
+
+class InlineScripts(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.in_script = False
+        self.scripts = []
+
+    def handle_starttag(self, tag, attrs):
+        self.in_script = tag == "script" and "src" not in dict(attrs)
+
+    def handle_endtag(self, tag):
+        if tag == "script":
+            self.in_script = False
+
+    def handle_data(self, data):
+        if self.in_script:
+            self.scripts.append(data)
+
+
+def check_package(package, groups, node):
+    matched = 0
+    failed = 0
+    with ZipFile(package) as archive:
+        members = archive.namelist()
+        for resources in groups.values():
+            for url, rules in resources.items():
+                prefix = url.removeprefix("orpheus://orpheus/")
+                candidates = [name for name in members if name.startswith(prefix)]
+                if len(candidates) != 1:
+                    for rule in rules:
+                        print(f"{rule['id']}: resource prefix matches {len(candidates)} files")
+                    failed += len(rules)
+                    continue
+
+                name = candidates[0]
+                body = archive.read(name).decode("utf-8")
+                for rule in rules:
+                    if rule["type"] != "replace":
+                        print(f"{rule['id']}: unsupported replacement type {rule['type']}")
+                        failed += 1
+                        continue
+                    count = body.count(rule["from"])
+                    if count != 1:
+                        print(f"{rule['id']}: {count} matches in {name}")
+                        failed += 1
+                        continue
+                    body = body.replace(rule["from"], rule["to"], 1)
+                    matched += 1
+
+                if not node:
+                    continue
+                if name.endswith(".html"):
+                    parser = InlineScripts()
+                    parser.feed(body)
+                    scripts = parser.scripts
+                else:
+                    scripts = [body]
+                for index, script in enumerate(scripts, 1):
+                    result = subprocess.run(
+                        [node, "--check"], input=script.encode("utf-8"), capture_output=True
+                    )
+                    if result.returncode:
+                        errors = result.stderr.decode("utf-8", errors="replace").splitlines()
+                        error = next((line for line in errors if line.startswith("SyntaxError:")), "")
+                        print(f"{name} (script {index}): Node rejected the patched script. {error}")
+                        failed += 1
+    print(f"{matched} unique replacements, {failed} errors")
+    return failed != 0
+
+
+def main():
+    program_files = Path(os.environ.get("ProgramFiles", "C:/Program Files"))
+    default_package = program_files / "NetEase/CloudMusic/package/orpheus.ntpk"
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("package", nargs="?", type=Path, default=default_package)
+    parser.add_argument("--syntax", action="store_true", help="also check patched JavaScript with Node")
+    args = parser.parse_args()
+    manifest = Path(__file__).resolve().parents[1] / "manifest.json"
+    groups = json.loads(manifest.read_text(encoding="utf-8"))["hijacks"]
+    return check_package(args.package, groups, "node" if args.syntax else None)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,5 +1,4 @@
 (function (root) {
-    // Entrypoint for NCM Tweaks (NetEase Cloud Music 3.1.44.205670 under BetterNCM).
     if (root.__ncmTweaks) return;
     var NS = root.NcmTweaks;
     if (!NS || !NS.settings || !NS.telemetry || !NS.ui || !NS.panel) {
@@ -20,8 +19,6 @@
         _hijackMini: false,
         _cashierBlocked: 0,
         _sendVipBlocked: 0,
-        _dawnSkipped: false,
-        _wapmSkipped: false,
         _appLogSuppressed: 0,
         _statisBlocked: 0,
         _apiBlocked: 0,
@@ -35,15 +32,19 @@
         onChange: settings.onChange,
         debug: function () {
             var native = settings.nativeStatus();
+            var boot = root.__ncmTweaksBoot || {};
             return {
                 version: settings.version,
                 settings: settings.get(),
+                earlyBootstrap: root.__ncmTweaksEarlyHook === true,
                 hijackMain: api._hijackMain,
                 hijackMini: api._hijackMini,
                 cashierBlocked: api._cashierBlocked,
                 sendVipBlocked: api._sendVipBlocked,
-                dawnSkipped: api._dawnSkipped,
-                wapmSkipped: api._wapmSkipped,
+                dawnSkipped: !!boot.dawn,
+                logStackSkipped: !!boot.logStack,
+                wapmFpsSkipped: !!boot.wapmFps,
+                wapmUploadSkipped: !!boot.wapmUpload,
                 appLogSuppressed: api._appLogSuppressed,
                 statisBlocked: api._statisBlocked,
                 apiBlocked: api._apiBlocked,

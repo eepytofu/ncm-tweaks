@@ -6,7 +6,7 @@ A [BetterNCM 1.3.4](https://github.com/std-microblock/chromatic/releases/tag/1.3
 
 ## What it does
 
-- Keeps lyrics in sync during playback, after seeking, and after reopening the app (live-verified on DirectSound; WASAPI timing hooks are also included but not yet live-verified).
+- Keeps lyrics in sync during playback, after seeking, and after reopening the app (DirectSound playback and seeking are live-verified on 3.1.45.205680; WASAPI support is included but not yet live-tested).
 - Cuts idle CPU/GPU wakeups and startup overhead by pausing hidden animations, restoring Chromium window occlusion throttling, deferring Now Playing until first open, trimming list/lyric work, and muting verbose debug log writes.
 - Switches local databases to SQLite WAL mode and caps the local API request cache so database size stays small instead of growing to hundreds of megabytes.
 - Blocks web trackers, exposure observers, desktop usage logs, and network performance reporting.
@@ -17,11 +17,11 @@ A [BetterNCM 1.3.4](https://github.com/std-microblock/chromatic/releases/tag/1.3
 - Optionally removes Now Playing bar flicker, hides Home ad banners, hides the desktop pet button, and trims selected sidebar tabs and red dots.
 - Includes an EN / 中文 language toggle in the plugin settings panel.
 
-Everything except the BetterNCM header and navigation fix can be toggled individually under BetterNCM -> NCM Tweaks.
+BetterNCM header and navigation, carousel sizing, cached playlist startup bounce, search timer cleanup, lyric update overhead, and wheel scroll lag fixes run automatically. Preferences, latency-sensitive lyric timing, P2P, storage, and performance tradeoffs can be toggled individually under BetterNCM -> NCM Tweaks.
 
 ## Requirements
 
-- NetEase Cloud Music `3.1.44.205670` on Windows (64-bit). Native hooks use build-specific patterns and offsets; any pattern that changes in another build is skipped.
+- NetEase Cloud Music `3.1.45.205680` on Windows (64-bit), live-verified. The raster-thread override stays off on this version so NCM uses its own setting. Later client updates can disable individual fixes when matching code changes.
 - [BetterNCM 1.3.4](https://github.com/std-microblock/chromatic/releases/tag/1.3.4).
 - A 64-bit MinGW-w64 `g++` compiler (for example from [WinLibs](https://winlibs.com/)) to build the native module.
 
