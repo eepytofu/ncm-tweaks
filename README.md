@@ -6,7 +6,7 @@ A [BetterNCM 1.3.4](https://github.com/std-microblock/chromatic/releases/tag/1.3
 
 ## What it does
 
-- Keeps lyrics in sync during playback, after seeking, and after reopening the app (DirectSound playback and seeking are live-verified on 3.1.45.205680; WASAPI support is included but not yet live-tested).
+- Keeps lyrics in sync during playback, after seeking, and after reopening the app (playback and seeking are live-verified on 3.1.45.205680 with DirectSound and default WASAPI output).
 - Cuts idle CPU/GPU wakeups and startup overhead by pausing hidden animations, restoring Chromium window occlusion throttling, deferring Now Playing until first open, trimming list/lyric work, and muting verbose debug log writes.
 - Switches local databases to SQLite WAL mode and caps the local API request cache so database size stays small instead of growing to hundreds of megabytes.
 - Blocks web trackers, exposure observers, desktop usage logs, and network performance reporting.
