@@ -4,12 +4,14 @@
     var STYLE_ID = "ncm-tweaks-style";
 
     var CSS = [
-        "body [class^=IconBar_]{width:auto!important;gap:14px!important}",
-        "body [class^=MiniModeIconBar_]{width:auto!important;align-items:center;gap:14px!important}",
-        "body [class^=MiniModeIconBar_]>*{margin-right:0!important}",
-        "body [class^=WindowOpBarContainer_]{width:auto!important;align-items:center;gap:14px!important}",
+        // Avoid !important except where BetterNCM's own stylesheet forces gap:5px!important or user explicitly hides elements,
+        // so NCM 3.x themes (MD3E-Expressive-Glass, MaterialYouThemeNCMv3) can override cleanly.
+        "body [class^=IconBar_]{width:auto;gap:14px}",
+        "body [class^=MiniModeIconBar_]{width:auto;align-items:center;gap:14px!important}",
+        "body [class^=MiniModeIconBar_]>*:not(:last-child){margin-right:0}",
+        "body [class^=WindowOpBarContainer_]{width:auto;align-items:center;gap:14px!important}",
         "body [class^=WindowOpBarContainer_]::before{content:\"\";width:1px;height:14px;background:var(--colorBlack9,rgba(255,255,255,.18));align-self:center}",
-        "body [data-nt-bncm-wrap=\"1\"]{display:inline-flex!important;align-items:center;gap:14px!important;width:auto!important}",
+        "body [class^=MiniModeIconBar_]>[data-nt-bncm-wrap=\"1\"]{display:inline-flex;align-items:center;gap:14px;width:auto}",
         "body [data-nt-bncm-wrap=\"1\"] .cmd-badge-rightTop{left:18px;right:auto}",
         "body.ncm-tweaks-hide-pet [data-nt-role=\"pet\"]{display:none!important}",
         "body.ncm-tweaks-hide-home-banners [data-log*=\"PC_HOMEPAGE_BANNER_BLOCK\"]{display:none!important}",
@@ -17,18 +19,18 @@
         "body.ncm-tweaks-hide-following #left_nav_community{display:none!important}",
         "body.ncm-tweaks-hide-roam #left_nav_privateFm{display:none!important}",
         "body.ncm-tweaks-hide-sidebar-dots [class^=LeftScrollContainer_] .cmd-badge-dot{display:none!important}",
-        "body.ncm-tweaks-no-bar-blur .vinyl-page-bar-wrapper,body.ncm-tweaks-no-bar-blur [class^=VinylPageBarWrapper_]{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}",
+        "body.ncm-tweaks-no-bar-blur .vinyl-page-bar-wrapper,body.ncm-tweaks-no-bar-blur [class^=VinylPageBarWrapper_]{backdrop-filter:none;-webkit-backdrop-filter:none}",
         // Pause hidden Listen Together dots when not waiting so Chromium stops compositing at 60 FPS at idle.
-        "body.ncm-tweaks-opt-perf [class*=VinylCoverContainer_]:not(.a-waiting):not(.z-waiting) .mask-waiting .d1,body.ncm-tweaks-opt-perf [class*=VinylCoverContainer_]:not(.a-waiting):not(.z-waiting) .mask-waiting .d2,body.ncm-tweaks-opt-perf [class*=VinylCoverContainer_]:not(.a-waiting):not(.z-waiting) .mask-waiting .d3{animation-play-state:paused!important}",
+        "body.ncm-tweaks-opt-perf [class*=VinylCoverContainer_]:not(.a-waiting):not(.z-waiting) .mask-waiting .d1,body.ncm-tweaks-opt-perf [class*=VinylCoverContainer_]:not(.a-waiting):not(.z-waiting) .mask-waiting .d2,body.ncm-tweaks-opt-perf [class*=VinylCoverContainer_]:not(.a-waiting):not(.z-waiting) .mask-waiting .d3{animation-play-state:paused}",
         // Drop heavy backdrop-filter readbacks on tiny tags, opaque-surface buttons outside Vinyl, and no-op brightness(1) at rest.
-        "body.ncm-tweaks-opt-perf .cmd-tag,body.ncm-tweaks-opt-perf [class*=TagWrapper_],body.ncm-tweaks-opt-perf [class*=StyledPlaylistCardTag_] .free,body.ncm-tweaks-opt-perf [class*=DurationContainer_] .duration-count,body.ncm-tweaks-opt-perf [class*=tagTypeStyle_],body.ncm-tweaks-opt-perf .main-content-glass-mask .cmd-button-surface-dark,body.ncm-tweaks-opt-perf .cmd-portal .cmd-button-surface-dark,body.ncm-tweaks-opt-perf #page_pc_mini_bar .cmd-button-surface-dark{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}",
-        "body.ncm-tweaks-opt-perf .cmd-button:not(:hover):not(:active){filter:none!important}",
+        "body.ncm-tweaks-opt-perf .cmd-tag,body.ncm-tweaks-opt-perf [class*=TagWrapper_],body.ncm-tweaks-opt-perf [class*=StyledPlaylistCardTag_] .free,body.ncm-tweaks-opt-perf [class*=DurationContainer_] .duration-count,body.ncm-tweaks-opt-perf [class*=tagTypeStyle_][class*=tagTypeStyle_],body.ncm-tweaks-opt-perf .main-content-glass-mask .cmd-button-surface-dark,body.ncm-tweaks-opt-perf .cmd-portal .cmd-button-surface-dark,body.ncm-tweaks-opt-perf #page_pc_mini_bar .cmd-button-surface-dark{backdrop-filter:none;-webkit-backdrop-filter:none}",
+        "body.ncm-tweaks-opt-perf .cmd-button:not(:hover):not(:active){filter:none}",
         // Match 3-row track carousel skeleton height to TrackCardWrapper (84px) so Home and Choice don't jump on scroll.
         "body [class*=trackListItemCls_]{grid-auto-rows:84px;align-items:center}",
         // Skip off-hover backdrop-filter layers on card overlays (opacity:0 at rest) and pause scrolling titles while paused.
-        "body.ncm-tweaks-opt-perf [class^=HoverMask_],body.ncm-tweaks-opt-perf [class*=\" HoverMask_\"]{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}",
-        "body.ncm-tweaks-opt-perf [class*=CardWrapper_]:hover [class^=HoverMask_],body.ncm-tweaks-opt-perf [class*=CardWrapper_]:hover [class*=\" HoverMask_\"]{backdrop-filter:blur(15px)!important;-webkit-backdrop-filter:blur(15px)!important}",
-        "body.ncm-tweaks-opt-perf:not(.ncm-tweaks-playing) [class*=MarqueeWrapper_] .marquee{animation-play-state:paused!important}"
+        "body.ncm-tweaks-opt-perf [class^=HoverMask_],body.ncm-tweaks-opt-perf [class*=\" HoverMask_\"]{backdrop-filter:none;-webkit-backdrop-filter:none}",
+        "body.ncm-tweaks-opt-perf [class*=CardWrapper_]:hover [class^=HoverMask_],body.ncm-tweaks-opt-perf [class*=CardWrapper_]:hover [class*=\" HoverMask_\"]{backdrop-filter:blur(15px);-webkit-backdrop-filter:blur(15px)}",
+        "body.ncm-tweaks-opt-perf:not(.ncm-tweaks-playing) [class*=MarqueeWrapper_] .marquee{animation-play-state:paused}"
     ].join("\n");
 
     var observedBar = null;
