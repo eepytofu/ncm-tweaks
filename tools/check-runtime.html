@@ -152,6 +152,19 @@
         document.head.appendChild(extScript);
         check(extScript.isConnected, "third-party script filename not blocked");
         extScript.remove();
+        let yidunFetchAllowed = false;
+        try { await fetch("https://ac.dun.163.com/v2/config/js"); } catch (e) { yidunFetchAllowed = true; }
+        check(yidunFetchAllowed, "Yidun Watchman config fetch not blocked");
+        const yidunScript = document.createElement("script");
+        yidunScript.src = "https://acstatic-dun.126.net/tool.min.js";
+        document.head.appendChild(yidunScript);
+        check(yidunScript.isConnected, "Yidun Watchman script not blocked");
+        yidunScript.remove();
+        const watchmanScript = document.createElement("script");
+        watchmanScript.src = "https://acstatic.dun.163yun.com/watchman.min.js";
+        document.head.appendChild(watchmanScript);
+        check(watchmanScript.isConnected, "Yidun Watchman filename not blocked");
+        watchmanScript.remove();
         result.textContent = "PASS " + checks;
     }
 

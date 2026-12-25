@@ -812,6 +812,31 @@ int journalModeCallback(void* arg, int cols, char** vals, char**) {
     return 0;
 }
 
+struct BusyTimeoutRead {
+    int value;
+    bool ok;
+};
+
+int busyTimeoutCallback(void* arg, int cols, char** vals, char**) {
+    auto* out = static_cast<BusyTimeoutRead*>(arg);
+    if (out && cols > 0 && vals && vals[0]) {
+        char* end = nullptr;
+        long parsed = strtol(vals[0], &end, 10);
+        if (end != vals[0] && *end == '\0' && parsed >= 0 && parsed <= 2147483647L) {
+            out->value = static_cast<int>(parsed);
+            out->ok = true;
+        }
+    }
+    return 0;
+}
+
+void restoreBusyTimeout(void* db, const BusyTimeoutRead& saved) {
+    if (!saved.ok) return;
+    char sql[48];
+    snprintf(sql, sizeof(sql), "PRAGMA busy_timeout=%d;", saved.value);
+    g_sqliteExec(db, sql, nullptr, nullptr, nullptr);
+}
+
 bool isWebDbPath(const char* path) {
     if (!path) return false;
     constexpr char kName[] = "webdb.dat";
@@ -832,16 +857,26 @@ void hookWebDbOpen(void* self, const char* path) {
     if (!db) return;
 
     if (isFeatureEnabled(OptimizeStorage)) {
+        BusyTimeoutRead savedTimeout{0, false};
+        g_sqliteExec(db, "PRAGMA busy_timeout;", &busyTimeoutCallback, &savedTimeout, nullptr);
         JournalModeCheck check{"wal", false};
         if (g_sqliteExec(db, kWalEnablePragmas, &journalModeCallback, &check, nullptr) == 0 && check.matched) {
             InterlockedIncrement(&g_shared->webDbWalCount);
         }
+        restoreBusyTimeout(db, savedTimeout);
     } else {
-        // Revert persistent WAL mode back to rollback journal when user disables the toggle.
-        JournalModeCheck check{"delete", false};
-        if (g_sqliteExec(db, kWalDisablePragmas, &journalModeCallback, &check, nullptr) == 0 && check.matched) {
+        // Leave untouched unless webdb.dat is actually in WAL mode from an earlier run.
+        JournalModeCheck current{"wal", false};
+        if (g_sqliteExec(db, "PRAGMA journal_mode;", &journalModeCallback, &current, nullptr) != 0 || !current.matched) {
+            return;
+        }
+        BusyTimeoutRead savedTimeout{0, false};
+        g_sqliteExec(db, "PRAGMA busy_timeout;", &busyTimeoutCallback, &savedTimeout, nullptr);
+        JournalModeCheck reverted{"delete", false};
+        if (g_sqliteExec(db, kWalDisablePragmas, &journalModeCallback, &reverted, nullptr) == 0 && reverted.matched) {
             InterlockedIncrement(&g_shared->webDbRevertCount);
         }
+        restoreBusyTimeout(db, savedTimeout);
     }
 }
 

@@ -3,13 +3,7 @@
     var NS = (root.NcmTweaks = root.NcmTweaks || {});
     var settings = NS.settings;
 
-    var SCRIPT_HOSTS = new Set([
-        "acstatic-dun.126.net",
-        "acstatic.dun.163yun.com",
-        "ac.dun.163.com"
-    ]);
     var BEACON_HOSTS = new Set([
-        ...SCRIPT_HOSTS,
         "apm.music.163.com",
         "netapm.music.163.com",
         "mam.netease.com",
@@ -18,7 +12,7 @@
     ]);
     var CLIENTLOG_HOST_RE = /^clientlog[^.]*\.music\.163\.com$/;
     var NETEASE_HOST_RE = /(?:^|\.)(?:163\.com|126\.net|163yun\.com|netease\.com)$/;
-    var SCRIPT_FILE_RE = /^(?:musicapm|desktopApmSdk|watchman|music-corona)[^/]*\.js$/i;
+    var SCRIPT_FILE_RE = /^(?:musicapm|desktopApmSdk|music-corona)[^/]*\.js$/i;
     var BEACON_PATH_RE = /(?:^|\/)(?:weapi|api)\/feedback\/(?:weblog|client\/log)(?:\/|$)|(?:^|\/)api\/clientlog\/(?:encrypt\/)?upload(?:\/|$)|(?:^|\/)bilog(?:\/|$)|(?:^|\/)api\/open\/event\/uploadEvents(?:\/|$)/i;
 
     var blockedCount = 0;
@@ -51,10 +45,7 @@
 
     function isBlockedScriptUrl(raw) {
         var parsed = parseUrl(raw);
-        if (!parsed) return false;
-        var host = parsed.hostname.toLowerCase();
-        if (SCRIPT_HOSTS.has(host)) return true;
-        if (!isNetEaseOrigin(parsed)) return false;
+        if (!parsed || !isNetEaseOrigin(parsed)) return false;
         return SCRIPT_FILE_RE.test(parsed.pathname.slice(parsed.pathname.lastIndexOf("/") + 1));
     }
 
