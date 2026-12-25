@@ -92,7 +92,9 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
         run: |
+          [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
           $tag = $env:GITHUB_REF_NAME
+          git fetch origin "refs/tags/${tag}:refs/tags/${tag}" --force
           $msg = (git tag -l --format="%(contents)" $tag | Out-String).Trim()
           if ($msg -and $msg -ne $tag) {
             Set-Content -Path release-notes.md -Value $msg -Encoding utf8NoBOM
