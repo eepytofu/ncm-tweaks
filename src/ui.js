@@ -82,15 +82,11 @@
     }
 
     function ensureStyle() {
-        var style = document.getElementById(STYLE_ID);
-        if (style) {
-            if (!style.parentNode && document.head) document.head.appendChild(style);
-            return;
-        }
-        style = document.createElement("style");
+        if (!document.head || document.getElementById(STYLE_ID)) return;
+        var style = document.createElement("style");
         style.id = STYLE_ID;
         style.textContent = CSS;
-        if (document.head) document.head.appendChild(style);
+        document.head.appendChild(style);
     }
 
     function setPlaying(next) {
@@ -101,17 +97,16 @@
     }
 
     function bindPlayStateStore() {
-        if (playStoreBound) return true;
+        if (playStoreBound) return;
         try {
             var rootEl = document.getElementById("root");
-            if (!rootEl) return false;
+            if (!rootEl) return;
             var key = Object.keys(rootEl).find(function (k) { return k.indexOf("__reactContainere$") === 0; });
-            if (!key) return false;
+            if (!key) return;
             var fiber = rootEl[key];
             for (var depth = 0; depth < 8 && fiber; depth++) {
                 var store = fiber.memoizedProps && fiber.memoizedProps.store;
                 if (store && typeof store.getState === "function" && typeof store.subscribe === "function") {
-                    playStoreBound = true;
                     // Redux playingState: 2 = Playing, 1 = Pause, 0 = Stop, -1 = End.
                     var sync = function () {
                         var st = store.getState();
@@ -120,12 +115,12 @@
                     };
                     sync();
                     store.subscribe(sync);
-                    return true;
+                    playStoreBound = true;
+                    return;
                 }
                 fiber = fiber.child;
             }
         } catch (err) {}
-        return false;
     }
 
     // Tag header wrappers directly because CEF 91 lacks CSS :has().
@@ -168,39 +163,27 @@
         barObserver.observe(bar, { childList: true, subtree: true });
     }
 
-    function ensureBarBound() {
+    function watchUntilBarMounts() {
         var bar = document.querySelector("[class^=IconBar_]");
         if (bar) {
-            bindBarObserver(bar);
-            bindPlayStateStore();
-            return true;
-        }
-        return false;
-    }
-
-    function watchUntilBarMounts() {
-        if (ensureBarBound()) {
             if (bootObs) {
                 bootObs.disconnect();
                 bootObs = null;
             }
+            bindBarObserver(bar);
+            bindPlayStateStore();
             return;
         }
         if (bootObs) return;
+        bindPlayStateStore();
         var rootNode = document.getElementById("page_pc_main_nav") || document.body || document.documentElement;
         if (!rootNode) return;
-        bootObs = new MutationObserver(function () {
-            if (ensureBarBound() && bootObs) {
-                bootObs.disconnect();
-                bootObs = null;
-            }
-        });
+        bootObs = new MutationObserver(watchUntilBarMounts);
         bootObs.observe(rootNode, { childList: true, subtree: true });
     }
 
     function apply(s) {
         hookNavigation();
-        bindPlayStateStore();
         ensureStyle();
         if (document.body) {
             var sidebarOn = !!s.cleanSidebar;
@@ -214,12 +197,8 @@
             document.body.classList.toggle("ncm-tweaks-no-bar-blur", !!s.disableBarBlur);
             document.body.classList.toggle("ncm-tweaks-opt-perf", !!s.optimizePerf);
         }
-        if (!ensureBarBound()) watchUntilBarMounts();
-        else tagHeaderItems(observedBar);
+        watchUntilBarMounts();
     }
 
-    NS.ui = {
-        install: apply,
-        apply: apply
-    };
+    NS.ui = { apply: apply };
 })(window);

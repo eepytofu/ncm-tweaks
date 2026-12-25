@@ -27,12 +27,33 @@ class InlineScripts(HTMLParser):
             self.scripts.append(data)
 
 
-def check_package(package, groups, node):
+def check_syntax(name, script):
+    result = subprocess.run(
+        ["node", "--check"], input=script.encode("utf-8"), capture_output=True
+    )
+    if not result.returncode:
+        return 0
+    errors = result.stderr.decode("utf-8", errors="replace").splitlines()
+    error = next((line for line in errors if line.startswith("SyntaxError:")), "")
+    print(f"{name}: Node rejected the script. {error}")
+    return 1
+
+
+def check_package(package, manifest, syntax):
     matched = 0
     failed = 0
+    root = Path(__file__).resolve().parents[1]
+    for inject in manifest["injects"]["Main"]:
+        path = root / inject["file"]
+        if not path.is_file():
+            print(f"{inject['file']}: missing injected script")
+            failed += 1
+        elif syntax:
+            failed += check_syntax(inject["file"], path.read_text(encoding="utf-8"))
+
     with ZipFile(package) as archive:
         members = archive.namelist()
-        for resources in groups.values():
+        for resources in manifest["hijacks"].values():
             for url, rules in resources.items():
                 prefix = url.removeprefix("orpheus://orpheus/")
                 candidates = [name for name in members if name.startswith(prefix)]
@@ -57,23 +78,17 @@ def check_package(package, groups, node):
                     body = body.replace(rule["from"], rule["to"], 1)
                     matched += 1
 
-                if not node:
+                if not syntax:
                     continue
                 if name.endswith(".html"):
                     parser = InlineScripts()
                     parser.feed(body)
+                    parser.close()
                     scripts = parser.scripts
                 else:
                     scripts = [body]
                 for index, script in enumerate(scripts, 1):
-                    result = subprocess.run(
-                        [node, "--check"], input=script.encode("utf-8"), capture_output=True
-                    )
-                    if result.returncode:
-                        errors = result.stderr.decode("utf-8", errors="replace").splitlines()
-                        error = next((line for line in errors if line.startswith("SyntaxError:")), "")
-                        print(f"{name} (script {index}): Node rejected the patched script. {error}")
-                        failed += 1
+                    failed += check_syntax(f"{name} (script {index})", script)
     print(f"{matched} unique replacements, {failed} errors")
     return failed != 0
 
@@ -83,11 +98,11 @@ def main():
     default_package = program_files / "NetEase/CloudMusic/package/orpheus.ntpk"
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("package", nargs="?", type=Path, default=default_package)
-    parser.add_argument("--syntax", action="store_true", help="also check patched JavaScript with Node")
+    parser.add_argument("--syntax", action="store_true", help="check injected and patched JavaScript with Node")
     args = parser.parse_args()
-    manifest = Path(__file__).resolve().parents[1] / "manifest.json"
-    groups = json.loads(manifest.read_text(encoding="utf-8"))["hijacks"]
-    return check_package(args.package, groups, "node" if args.syntax else None)
+    manifest_path = Path(__file__).resolve().parents[1] / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    return check_package(args.package, manifest, args.syntax)
 
 
 if __name__ == "__main__":

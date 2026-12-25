@@ -532,8 +532,7 @@
             });
         });
 
-        function paint(s) {
-            var lang = s.lang === "zh" ? "zh" : "en";
+        function setLanguage(lang) {
             var t = TEXT[lang];
             el.lang = lang === "zh" ? "zh-CN" : "en";
 
@@ -551,24 +550,34 @@
                 var pair = t[key];
                 row.title.textContent = pair[0];
                 row.desc.textContent = pair[1];
-                row.input.checked = !!s[key];
             });
-
             branches.forEach(function (branch) {
-                var enabled = !!s[branch.parentKey];
                 branch.el.setAttribute("aria-label", t.branchGroup);
-                branch.el.dataset.ntDisabled = enabled ? "0" : "1";
                 Object.keys(branch.buttons).forEach(function (key) {
-                    var btn = branch.buttons[key];
-                    btn.textContent = t[key];
-                    btn.disabled = !enabled;
-                    btn.setAttribute("aria-pressed", s[key] ? "true" : "false");
+                    branch.buttons[key].textContent = t[key];
                 });
             });
         }
 
+        var last;
+        function paint(s) {
+            if (!last || s.lang !== last.lang) setLanguage(s.lang);
+            Object.keys(rows).forEach(function (key) {
+                if (!last || s[key] !== last[key]) rows[key].input.checked = s[key];
+            });
+            branches.forEach(function (branch) {
+                var enabled = s[branch.parentKey];
+                branch.el.dataset.ntDisabled = enabled ? "0" : "1";
+                Object.keys(branch.buttons).forEach(function (key) {
+                    var btn = branch.buttons[key];
+                    btn.disabled = !enabled;
+                    btn.setAttribute("aria-pressed", s[key] ? "true" : "false");
+                });
+            });
+            last = s;
+        }
+
         paint(api.settings());
-        // BetterNCM caches and reuses the panel even after detaching it.
         api.onChange(paint);
         return el;
     }

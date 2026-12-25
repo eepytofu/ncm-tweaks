@@ -1,0 +1,139 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="connect-src data:; script-src 'self' 'unsafe-inline'">
+<title>NCM Tweaks offline checks</title>
+<pre id="result">Running...</pre>
+<div class="IconBar_test"><div class="MiniModeIconBar_test">
+    <div><button title="BetterNCM"></button></div>
+    <div><span aria-label="mini-pet"></span></div>
+</div></div>
+<section class="better-ncm-manager"></section>
+<script>
+    // Only the host boundary is simulated. The panel, observers and requests run in the browser.
+    const commands = [];
+    const writes = [];
+    Object.defineProperty(window, "localStorage", { value: {
+        getItem: () => '{"hidePetIcon":false,"blockP2P":"false","lang":"bad","unknown":1}',
+        setItem: (key, value) => writes.push(JSON.parse(value))
+    } });
+    window.betterncm_native = { native_plugin: { call(name, [cmd]) {
+        if (name === "ncm_tweaks.control" && cmd.startsWith("set:")) commands.push(cmd);
+        return '{"ok":true}';
+    } } };
+    let getPanel;
+    window.plugin = { onConfig: fn => { getPanel = fn; } };
+    const market = { _getConfigElement: () => document.createElement("article") };
+    window.loadedPlugins = { PluginMarket: { injects: [market] } };
+</script>
+<script src="../src/settings.js"></script>
+<script src="../src/telemetry.js"></script>
+<script src="../src/ui.js"></script>
+<script src="../src/panel.js"></script>
+<script src="../src/main.js"></script>
+<script>
+    const result = document.getElementById("result");
+    let checks = 0;
+    function check(value, message) {
+        if (!value) throw new Error(message);
+        checks++;
+    }
+
+    async function run() {
+        const api = window.__ncmTweaks;
+        const state = api.settings();
+        check(!state.hidePetIcon && state.blockP2P && !("unknown" in state), "saved values");
+        state.hidePetIcon = true;
+        api.update(null);
+        api.update({ lang: "bad", hidePetIcon: 1, unknown: true });
+        check(!api.hidePetIcon && !writes.length && commands.join() === "set:0", "invalid and no-op patches");
+
+        const panel = getPanel();
+        document.body.appendChild(panel);
+        check(getPanel() === panel, "one panel across reopens");
+        const keys = [...panel.querySelectorAll("[data-nt-key]")].map(el => el.dataset.ntKey).sort();
+        check(keys.join() === Object.keys(state).filter(k => k !== "lang").sort().join(), "settings coverage");
+        for (const lang of ["zh", "en"]) {
+            panel.querySelector('[data-nt-lang="' + lang + '"]').click();
+            check(panel.lang.startsWith(lang) && !panel.textContent.includes("undefined"), "panel labels " + lang);
+        }
+        const label = panel.querySelector(".nt-label").firstChild;
+        const sidebar = panel.querySelector('[data-nt-key="cleanSidebar"]');
+        sidebar.click();
+        check(!api.hideFollowRedDot && !document.body.classList.contains("ncm-tweaks-hide-following"), "sidebar off");
+        check(panel.querySelector('[data-nt-key="hideSidebarRoam"]').disabled, "dependent switches");
+        sidebar.click();
+        check(api.hideFollowRedDot && commands.length === 1, "no native writes for UI settings");
+        check(label === panel.querySelector(".nt-label").firstChild, "switches preserve label nodes");
+        check(document.querySelectorAll("[data-nt-role=pet], [data-nt-bncm-wrap]").length === 2, "header wiring");
+
+        const manager = document.querySelector(".better-ncm-manager");
+        manager.appendChild(market._getConfigElement());
+        check(!!manager.querySelector("[data-nt-lazy-pm]"), "deferred market");
+        manager.classList.add("ncmm-show");
+        // The host may ask for the panel again before the observer runs.
+        const mounted = market._getConfigElement();
+        await Promise.resolve();
+        check(manager.firstChild === mounted && mounted.matches("article"), "market on first open");
+
+        const native = ["fixLyricTiming", "blockTelemetry", "blockPromoPopups", "blockPushToasts",
+            "blockP2P", "optimizePerf", "optimizeStorage"];
+        for (const [i, key] of native.entries()) {
+            api.update({ [key]: false });
+            check(commands[commands.length - 1] === "set:" + (1 << i), "native flag " + key);
+            api.update({ [key]: true });
+        }
+        check(commands[commands.length - 1] === "set:0", "native defaults restored");
+        check(window.__ncmTweaksBlockTelemetry && api.blockTelemetry, "startup/live telemetry parity");
+
+        const blocked = "https://example.invalid/api/feedback/weblog";
+        api.update({ blockTelemetry: false });
+        check(!window.__ncmTweaksBlockTelemetry && !api.blockTelemetry, "telemetry off");
+        api.update({ blockTelemetry: true });
+        const xhr = new XMLHttpRequest();
+        const events = [];
+        for (const type of ["load", "abort", "loadend"]) xhr.addEventListener(type, () => events.push(type));
+        xhr.open("POST", blocked);
+        xhr.send();
+        xhr.abort();
+        await new Promise(resolve => setTimeout(resolve, 10));
+        check(events.join() === "abort,loadend" && xhr.readyState === 0, "cancel pending response");
+        events.length = 0;
+        xhr.onabort = () => xhr.open("GET", blocked, false);
+        xhr.open("POST", blocked);
+        xhr.send();
+        xhr.abort();
+        check(events.join() === "abort" && xhr.readyState === 1, "reopen inside abort");
+        xhr.onabort = null;
+        events.length = 0;
+        xhr.onreadystatechange = () => {
+            if (xhr.readyState === 4) xhr.open("GET", "data:text/plain,real");
+        };
+        xhr.send();
+        check(!events.length && xhr.readyState === 1 && xhr.status === 0, "no stale events after reopen");
+        xhr.onreadystatechange = null;
+        const loaded = new Promise(resolve => xhr.onloadend = resolve);
+        xhr.send();
+        await loaded;
+        check(xhr.responseText === "real" && events.join() === "load,loadend", "real request after reuse");
+        xhr.open("POST", blocked);
+        xhr.responseType = "json";
+        xhr.setRequestHeader("Content-Type", "application/json");
+        const done = new Promise(resolve => xhr.onloadend = resolve);
+        xhr.send();
+        await done;
+        check(xhr.status === 200 && JSON.stringify(xhr.response) === "{}", "blocked JSON response");
+        check((await fetch(blocked)).status === 200, "blocked fetch");
+        const script = document.createElement("script");
+        script.src = "https://example.invalid/musicapm.js";
+        let loads = 0;
+        script.onload = () => loads++;
+        document.head.appendChild(script);
+        await new Promise(resolve => setTimeout(resolve, 10));
+        check(!script.isConnected && loads === 1, "blocked script fires exactly one load");
+        result.textContent = "PASS " + checks;
+    }
+
+    document.addEventListener("DOMContentLoaded", () => {
+        run().catch(error => { result.textContent = "FAIL: " + error.message; });
+    });
+</script>

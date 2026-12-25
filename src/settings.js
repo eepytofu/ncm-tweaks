@@ -25,35 +25,32 @@
         hideSidebarRedDots: true
     };
 
-    function isValidValue(key, val) {
-        if (key === "lang") return val === "en" || val === "zh";
-        return typeof val === "boolean";
-    }
-
-    function load() {
-        var out = {};
-        Object.keys(DEFAULTS).forEach(function (k) { out[k] = DEFAULTS[k]; });
-        try {
-            var raw = localStorage.getItem(STORAGE_KEY);
-            if (raw) {
-                var parsed = JSON.parse(raw);
-                Object.keys(DEFAULTS).forEach(function (k) {
-                    if (isValidValue(k, parsed[k])) out[k] = parsed[k];
-                });
-            }
-        } catch (err) {
-            // Fall back to defaults on corrupt storage.
-        }
-        return out;
-    }
-
-    var state = load();
+    var keys = Object.keys(DEFAULTS);
+    var state = Object.assign({}, DEFAULTS);
     var listeners = [];
 
+    function applyPatch(patch) {
+        if (!patch || typeof patch !== "object") return false;
+        var changed = false;
+        keys.forEach(function (key) {
+            var value = patch[key];
+            var valid = key === "lang" ? value === "en" || value === "zh" : typeof value === "boolean";
+            if (valid && value !== state[key]) {
+                state[key] = value;
+                changed = true;
+            }
+        });
+        return changed;
+    }
+
+    try {
+        applyPatch(JSON.parse(localStorage.getItem(STORAGE_KEY)));
+    } catch (err) {
+        // Storage may be unavailable or contain invalid JSON.
+    }
+
     function clone() {
-        var copy = {};
-        Object.keys(DEFAULTS).forEach(function (k) { copy[k] = state[k]; });
-        return copy;
+        return Object.assign({}, state);
     }
 
     function save() {
@@ -66,9 +63,9 @@
 
     function callNative(cmd) {
         try {
-            if (root.betterncm_native && root.betterncm_native.native_plugin &&
-                typeof root.betterncm_native.native_plugin.call === "function") {
-                var raw = root.betterncm_native.native_plugin.call("ncm_tweaks.control", [cmd]);
+            var bridge = root.betterncm_native && root.betterncm_native.native_plugin;
+            if (bridge && typeof bridge.call === "function") {
+                var raw = bridge.call("ncm_tweaks.control", [cmd]);
                 if (typeof raw === "string" && raw.charAt(0) === "{") {
                     return JSON.parse(raw);
                 }
@@ -79,29 +76,27 @@
         return null;
     }
 
-    function syncNative() {
+    function disabledMask() {
         // Match FeatureBit in the native plugin.
-        var disabled = (state.fixLyricTiming ? 0 : 1) |
+        return (state.fixLyricTiming ? 0 : 1) |
             (state.blockTelemetry ? 0 : 2) |
             (state.blockPromoPopups ? 0 : 4) |
             (state.blockPushToasts ? 0 : 8) |
             (state.blockP2P ? 0 : 16) |
             (state.optimizePerf ? 0 : 32) |
             (state.optimizeStorage ? 0 : 64);
-        return callNative("set:" + disabled);
+    }
+
+    function syncNative() {
+        return callNative("set:" + disabledMask());
     }
 
     function update(patch) {
-        var changed = false;
-        Object.keys(DEFAULTS).forEach(function (k) {
-            if (isValidValue(k, patch[k]) && patch[k] !== state[k]) {
-                state[k] = patch[k];
-                changed = true;
-            }
-        });
-        if (!changed) return;
+        var before = disabledMask();
+        if (!applyPatch(patch)) return;
         save();
-        syncNative();
+        // Each native set persists the mask in the registry, even if it hasn't changed.
+        if (before !== disabledMask()) syncNative();
         var snap = clone();
         listeners.slice().forEach(function (fn) {
             try { fn(snap); } catch (err) {}
@@ -118,7 +113,6 @@
 
     NS.settings = {
         version: VERSION,
-        defaults: DEFAULTS,
         get: clone,
         value: function (k) { return state[k]; },
         update: update,

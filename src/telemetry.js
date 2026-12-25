@@ -3,23 +3,21 @@
     var NS = (root.NcmTweaks = root.NcmTweaks || {});
     var settings = NS.settings;
 
-    var SCRIPT_HOSTS = Object.assign(Object.create(null), {
-        "acstatic-dun.126.net": true,
-        "acstatic.dun.163yun.com": true,
-        "ac.dun.163.com": true
-    });
-    var BEACON_HOSTS = Object.assign(Object.create(null), {
-        "apm.music.163.com": true,
-        "netapm.music.163.com": true,
-        "clientlog.music.163.com": true,
-        "clientlog3.music.163.com": true,
-        "mam.netease.com": true,
-        "crash.163.com": true,
-        "ac.dun.163.com": true,
-        "acstatic-dun.126.net": true,
-        "acstatic.dun.163yun.com": true,
-        "ir.mail.163.com": true
-    });
+    var SCRIPT_HOSTS = new Set([
+        "acstatic-dun.126.net",
+        "acstatic.dun.163yun.com",
+        "ac.dun.163.com"
+    ]);
+    var BEACON_HOSTS = new Set([
+        ...SCRIPT_HOSTS,
+        "apm.music.163.com",
+        "netapm.music.163.com",
+        "clientlog.music.163.com",
+        "clientlog3.music.163.com",
+        "mam.netease.com",
+        "crash.163.com",
+        "ir.mail.163.com"
+    ]);
     var SCRIPT_FILE_RE = /^(?:musicapm|desktopApmSdk|watchman|music-corona)[^/]*\.js$/i;
     var BEACON_PATH_RE = /(?:^|\/)(?:weapi|api)\/feedback\/weblog(?:\/|$)|(?:^|\/)bilog(?:\/|$)|(?:^|\/)api\/open\/event\/uploadEvents(?:\/|$)/i;
 
@@ -27,7 +25,7 @@
     var recentBlocked = [];
 
     function isEnabled() {
-        return !!(settings && settings.value("blockTelemetry"));
+        return settings.value("blockTelemetry");
     }
 
     function extractUrl(input) {
@@ -50,18 +48,15 @@
         var parsed = parseUrl(raw);
         if (!parsed) return false;
         var host = parsed.hostname.toLowerCase();
-        if (SCRIPT_HOSTS[host]) return true;
-        var path = parsed.pathname || "";
-        var slash = path.lastIndexOf("/");
-        var file = slash === -1 ? path : path.slice(slash + 1);
-        return SCRIPT_FILE_RE.test(file);
+        if (SCRIPT_HOSTS.has(host)) return true;
+        return SCRIPT_FILE_RE.test(parsed.pathname.slice(parsed.pathname.lastIndexOf("/") + 1));
     }
 
     function isBlockedBeaconUrl(raw) {
         var parsed = parseUrl(raw);
         if (!parsed) return false;
         var host = parsed.hostname.toLowerCase();
-        if (BEACON_HOSTS[host]) return true;
+        if (BEACON_HOSTS.has(host)) return true;
         return BEACON_PATH_RE.test(parsed.pathname || "");
     }
 
@@ -95,25 +90,79 @@
         };
     }
 
-    function resetXhrProps(xhr) {
-        if (!xhr.__ntHasOverrides) return;
-        ["readyState", "status", "statusText", "responseURL", "responseText", "response"].forEach(function (k) {
-            try { delete xhr[k]; } catch (err) {}
-        });
-        xhr.__ntHasOverrides = false;
-    }
+    function installXhr(proto) {
+        var open = proto.open;
+        var send = proto.send;
+        var abort = proto.abort;
+        var setHeader = proto.setRequestHeader;
+        var blocked = new WeakMap();
+        var fields = ["readyState", "status", "statusText", "responseURL", "responseText", "response"];
 
-    function syncFlag() {
-        var on = isEnabled();
-        root.__ncmTweaksBlockTelemetry = on;
-        if (root.__ncmTweaksEarly) root.__ncmTweaksEarly.blockTelemetry = on;
+        function reset(xhr) {
+            var request = blocked.get(xhr);
+            if (!request) return;
+            blocked.delete(xhr);
+            if (request.timer) clearTimeout(request.timer);
+            fields.forEach(function (key) { delete xhr[key]; });
+            return request;
+        }
+
+        function expose(xhr, key, value) {
+            Object.defineProperty(xhr, key, { configurable: true, value: value });
+        }
+
+        proto.open = function (method, url, asyncFlag) {
+            reset(this);
+            var raw = extractUrl(url);
+            if (!isEnabled() || !isBlockedBeaconUrl(raw)) return open.apply(this, arguments);
+
+            // Reusing a real request for a blocked URL must cancel its pending network activity.
+            abort.call(this);
+            blocked.set(this, { url: raw, async: arguments.length < 3 || asyncFlag !== false });
+            expose(this, "readyState", 1);
+            this.dispatchEvent(new Event("readystatechange"));
+        };
+
+        proto.setRequestHeader = function () {
+            if (!blocked.has(this)) return setHeader.apply(this, arguments);
+        };
+
+        proto.abort = function () {
+            var request = reset(this);
+            if (!request) return abort.apply(this, arguments);
+            if (request.timer) {
+                this.dispatchEvent(new Event("abort"));
+                if (!blocked.has(this) && this.readyState === 0) this.dispatchEvent(new Event("loadend"));
+            }
+        };
+
+        proto.send = function () {
+            var request = blocked.get(this);
+            if (!request) return send.apply(this, arguments);
+            if (request.sent) return;
+            request.sent = true;
+            recordBlock(request.url);
+            var xhr = this;
+            function finish() {
+                request.timer = 0;
+                expose(xhr, "readyState", 4);
+                expose(xhr, "status", 200);
+                expose(xhr, "statusText", "OK");
+                expose(xhr, "responseURL", request.url);
+                expose(xhr, "responseText", "{}");
+                expose(xhr, "response", xhr.responseType === "json" ? {} : "{}");
+                // A handler can abort or open another request on this same object.
+                for (var type of ["readystatechange", "load", "loadend"]) {
+                    if (blocked.get(xhr) !== request) break;
+                    xhr.dispatchEvent(new Event(type));
+                }
+            }
+            if (request.async) request.timer = setTimeout(finish, 0);
+            else finish();
+        };
     }
 
     function install() {
-        syncFlag();
-        if (settings && typeof settings.onChange === "function") {
-            settings.onChange(syncFlag);
-        }
         // Take over script URL matching inside the early <head> hook when present.
         root.__ncmTweaksMatchScript = isBlockedScriptUrl;
         if (!root.__ncmTweaksEarlyHook) {
@@ -148,99 +197,7 @@
             };
         }
 
-        if (root.XMLHttpRequest && root.XMLHttpRequest.prototype) {
-            var xhrProto = root.XMLHttpRequest.prototype;
-            var origOpen = xhrProto.open;
-            var origSend = xhrProto.send;
-            var origSetHeader = xhrProto.setRequestHeader;
-            var origAbort = xhrProto.abort;
-
-            xhrProto.open = function (method, url, asyncFlag) {
-                if (this.__ntBlockedTimer) {
-                    clearTimeout(this.__ntBlockedTimer);
-                    this.__ntBlockedTimer = 0;
-                }
-                resetXhrProps(this);
-                var raw = extractUrl(url);
-                this.__ntBlockedUrl = (isEnabled() && isBlockedBeaconUrl(raw)) ? raw : null;
-                this.__ntBlockedAsync = arguments.length < 3 || asyncFlag !== false;
-                this.__ntBlockedSent = false;
-                if (this.__ntBlockedUrl) {
-                    // Cancel any earlier real request on a reused XHR and expose OPENED state.
-                    if (typeof origAbort === "function") {
-                        try { origAbort.call(this); } catch (err) {}
-                    }
-                    this.__ntHasOverrides = true;
-                    Object.defineProperty(this, "readyState", { configurable: true, value: 1 });
-                    try { this.dispatchEvent(new Event("readystatechange")); } catch (err) {}
-                    return;
-                }
-                return origOpen.apply(this, arguments);
-            };
-
-            if (typeof origSetHeader === "function") {
-                xhrProto.setRequestHeader = function () {
-                    if (this.__ntBlockedUrl) return;
-                    return origSetHeader.apply(this, arguments);
-                };
-            }
-
-            if (typeof origAbort === "function") {
-                xhrProto.abort = function () {
-                    var wasPending = !!this.__ntBlockedTimer;
-                    if (this.__ntBlockedTimer) {
-                        clearTimeout(this.__ntBlockedTimer);
-                        this.__ntBlockedTimer = 0;
-                    }
-                    if (this.__ntBlockedUrl) {
-                        this.__ntBlockedUrl = null;
-                        this.__ntBlockedSent = false;
-                        resetXhrProps(this);
-                        if (wasPending) {
-                            try {
-                                this.dispatchEvent(new Event("abort"));
-                                this.dispatchEvent(new Event("loadend"));
-                            } catch (err) {}
-                        }
-                        return;
-                    }
-                    return origAbort.apply(this, arguments);
-                };
-            }
-
-            xhrProto.send = function () {
-                if (this.__ntBlockedUrl) {
-                    if (this.__ntBlockedSent) return;
-                    this.__ntBlockedSent = true;
-                    var blockedUrl = this.__ntBlockedUrl;
-                    recordBlock(blockedUrl);
-                    var xhr = this;
-                    function finishBlocked() {
-                        xhr.__ntBlockedTimer = 0;
-                        try {
-                            var resp = xhr.responseType === "json" ? {} : "{}";
-                            xhr.__ntHasOverrides = true;
-                            Object.defineProperty(xhr, "readyState", { configurable: true, value: 4 });
-                            Object.defineProperty(xhr, "status", { configurable: true, value: 200 });
-                            Object.defineProperty(xhr, "statusText", { configurable: true, value: "OK" });
-                            Object.defineProperty(xhr, "responseURL", { configurable: true, value: blockedUrl });
-                            Object.defineProperty(xhr, "responseText", { configurable: true, value: "{}" });
-                            Object.defineProperty(xhr, "response", { configurable: true, value: resp });
-                            xhr.dispatchEvent(new Event("readystatechange"));
-                            xhr.dispatchEvent(new Event("load"));
-                            xhr.dispatchEvent(new Event("loadend"));
-                        } catch (err) {}
-                    }
-                    if (!xhr.__ntBlockedAsync) {
-                        finishBlocked();
-                        return;
-                    }
-                    xhr.__ntBlockedTimer = setTimeout(finishBlocked, 0);
-                    return;
-                }
-                return origSend.apply(this, arguments);
-            };
-        }
+        if (root.XMLHttpRequest) installXhr(root.XMLHttpRequest.prototype);
     }
 
     NS.telemetry = {
@@ -250,7 +207,6 @@
             var earlyCount = typeof root.__ncmTweaksEarlyBlockedCount === "number"
                 ? root.__ncmTweaksEarlyBlockedCount
                 : early.length;
-            if (native === undefined) native = settings.nativeStatus();
             return {
                 blockedCount: blockedCount + earlyCount,
                 nativeBlockedCount: native && native.ok ? native.biBlockedCount : null,
