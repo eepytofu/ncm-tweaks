@@ -270,6 +270,14 @@
                     "to": "(document.querySelector(\".right-container:not(.remove-scroll)\")?.offsetWidth||Math.max(0,window.innerWidth-284))"
                 }
             ],
+            "orpheus://orpheus/pub/hybrid/38.chunk": [
+                {
+                    "type": "replace",
+                    "id": "ncm-tweaks-carousel-width-38",
+                    "from": "document.querySelector(\".right-container\").offsetWidth",
+                    "to": "(document.querySelector(\".right-container:not(.remove-scroll)\")?.offsetWidth||Math.max(0,window.innerWidth-284))"
+                }
+            ],
             "orpheus://orpheus/pub/hybrid/39.chunk": [
                 {
                     "type": "replace",
@@ -320,6 +328,30 @@
                 {
                     "type": "replace",
                     "id": "ncm-tweaks-carousel-width-41",
+                    "from": "document.querySelector(\".right-container\").offsetWidth",
+                    "to": "(document.querySelector(\".right-container:not(.remove-scroll)\")?.offsetWidth||Math.max(0,window.innerWidth-284))"
+                }
+            ],
+            "orpheus://orpheus/pub/hybrid/45.chunk": [
+                {
+                    "type": "replace",
+                    "id": "ncm-tweaks-carousel-width-45",
+                    "from": "document.querySelector(\".right-container\").offsetWidth",
+                    "to": "(document.querySelector(\".right-container:not(.remove-scroll)\")?.offsetWidth||Math.max(0,window.innerWidth-284))"
+                }
+            ],
+            "orpheus://orpheus/pub/hybrid/54.chunk": [
+                {
+                    "type": "replace",
+                    "id": "ncm-tweaks-carousel-width-54",
+                    "from": "document.querySelector(\".right-container\").offsetWidth",
+                    "to": "(document.querySelector(\".right-container:not(.remove-scroll)\")?.offsetWidth||Math.max(0,window.innerWidth-284))"
+                }
+            ],
+            "orpheus://orpheus/pub/hybrid/55.chunk": [
+                {
+                    "type": "replace",
+                    "id": "ncm-tweaks-carousel-width-55",
                     "from": "document.querySelector(\".right-container\").offsetWidth",
                     "to": "(document.querySelector(\".right-container:not(.remove-scroll)\")?.offsetWidth||Math.max(0,window.innerWidth-284))"
                 }

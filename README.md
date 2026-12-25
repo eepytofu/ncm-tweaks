@@ -39,7 +39,7 @@ If `g++` is not in `PATH`, pass `-Gxx "path\to\g++.exe"` or set `$env:GXX`.
 
 3. Launch NetEase Cloud Music and open BetterNCM -> NCM Tweaks to configure options.
 
-Changing "Disable P2P upload", window occlusion throttling, or SQLite WAL mode takes effect on the next launch.
+Changing "Disable P2P upload", window occlusion throttling, native log muting, or SQLite WAL mode takes effect on the next launch.
 
 ## License
 

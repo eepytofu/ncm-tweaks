@@ -39,7 +39,7 @@ cd C:\betterncm\plugins_dev\ncm-tweaks
 
 3. 重新启动网易云音乐，在 BetterNCM -> NCM Tweaks 中按需调整开关。
 
-「禁用 P2P 后台上传」、窗口遮挡休眠以及 SQLite WAL 模式在下次启动客户端后生效。
+「禁用 P2P 后台上传」、窗口遮挡休眠、原生日志静音以及 SQLite WAL 模式在下次启动客户端后生效。
 
 ## 许可
 
