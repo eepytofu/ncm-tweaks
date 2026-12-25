@@ -12,14 +12,13 @@
         ...SCRIPT_HOSTS,
         "apm.music.163.com",
         "netapm.music.163.com",
-        "clientlog.music.163.com",
-        "clientlog3.music.163.com",
         "mam.netease.com",
         "crash.163.com",
         "ir.mail.163.com"
     ]);
+    var CLIENTLOG_HOST_RE = /^clientlog[^.]*\.music\.163\.com$/;
     var SCRIPT_FILE_RE = /^(?:musicapm|desktopApmSdk|watchman|music-corona)[^/]*\.js$/i;
-    var BEACON_PATH_RE = /(?:^|\/)(?:weapi|api)\/feedback\/weblog(?:\/|$)|(?:^|\/)bilog(?:\/|$)|(?:^|\/)api\/open\/event\/uploadEvents(?:\/|$)/i;
+    var BEACON_PATH_RE = /(?:^|\/)(?:weapi|api)\/feedback\/(?:weblog|client\/log)(?:\/|$)|(?:^|\/)api\/clientlog\/(?:encrypt\/)?upload(?:\/|$)|(?:^|\/)bilog(?:\/|$)|(?:^|\/)api\/open\/event\/uploadEvents(?:\/|$)/i;
 
     var blockedCount = 0;
     var recentBlocked = [];
@@ -56,7 +55,7 @@
         var parsed = parseUrl(raw);
         if (!parsed) return false;
         var host = parsed.hostname.toLowerCase();
-        if (BEACON_HOSTS.has(host)) return true;
+        if (BEACON_HOSTS.has(host) || CLIENTLOG_HOST_RE.test(host)) return true;
         return BEACON_PATH_RE.test(parsed.pathname || "");
     }
 
@@ -210,6 +209,7 @@
             return {
                 blockedCount: blockedCount + earlyCount,
                 nativeBlockedCount: native && native.ok ? native.biBlockedCount : null,
+                nativeBiStorageBlockedCount: native && native.ok ? native.biStorageBlockedCount : null,
                 nativeUploadBlockedCount: native && native.ok ? native.biUploadBlockedCount : null,
                 nativeApmBlockedCount: native && native.ok ? native.apmBlockedCount : null,
                 recent: early.concat(recentBlocked).slice(-20)

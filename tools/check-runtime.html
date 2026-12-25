@@ -123,6 +123,9 @@
         await done;
         check(xhr.status === 200 && JSON.stringify(xhr.response) === "{}", "blocked JSON response");
         check((await fetch(blocked)).status === 200, "blocked fetch");
+        check((await fetch("https://clientlogsf.music.163.com/x")).status === 200, "blocked clientlogsf host");
+        check((await fetch("https://example.invalid/api/feedback/client/log")).status === 200, "blocked client log path");
+        check((await fetch("https://example.invalid/api/clientlog/encrypt/upload")).status === 200, "blocked clientlog encrypt upload");
         const script = document.createElement("script");
         script.src = "https://example.invalid/musicapm.js";
         let loads = 0;

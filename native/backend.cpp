@@ -66,12 +66,14 @@ enum PatchBit : uint32_t {
     PatchWebDbOpen      = 1u << 20,
     PatchCssSourcemap   = 1u << 21,
     PatchCmdLine        = 1u << 22,
+    PatchBiLogStorage   = 1u << 23,
+    PatchNativeLogLevel = 1u << 24,
 };
 
 constexpr uint32_t kStreamPatches = PatchReadFrameDiv | PatchDecodeLoopPts | PatchStreamSeek | PatchStreamCheck;
 constexpr uint32_t kDirectSoundPatches = PatchDsReset | PatchDsWaitPlay | PatchDsWrite;
 constexpr uint32_t kWasapiPatches = PatchWasapiReset | PatchWasapiGetPos;
-constexpr uint32_t kExpectedPatches = (PatchCmdLine << 1) - 1;
+constexpr uint32_t kExpectedPatches = (PatchNativeLogLevel << 1) - 1;
 std::atomic<uint32_t> g_audioPatchMask{0};
 
 enum FeatureBit : LONG {
@@ -111,6 +113,8 @@ struct SharedState {
     volatile LONG cssStrippedCount;
     volatile LONG cssSavedBytes;
     volatile LONG cmdLinePatched;
+    volatile LONG biStorageBlockedCount;
+    volatile LONG nativeLogMuted;
 };
 
 SharedState* g_shared = nullptr;
@@ -344,7 +348,7 @@ bool writeCode(void* dst, const void* src, size_t len) {
 // Install a 14-byte absolute x64 detour (FF 25 00 00 00 00 <addr64>).
 // Caller guarantees `stolenLen >= 14` covers whole non-RIP-relative prologue instructions.
 bool installDetour(uint8_t* target, void* hookFn, size_t stolenLen, void** outTrampoline) {
-    if (!target || stolenLen < 14) return false;
+    if (!target || stolenLen < 14 || stolenLen > 32) return false;
     auto* tramp = static_cast<uint8_t*>(
         VirtualAlloc(nullptr, stolenLen + 14, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
     if (!tramp) return false;
@@ -651,6 +655,7 @@ using LoadResourceFn = bool (*)(void* self, const MsvcWString* url, MsvcByteVect
 using OnBeforeCmdLineFn = void (*)(void* self, const void* processType, void** cmdLineRef);
 using CefStrCtorFn = void* (*)(void* self, const char* s);
 using CefStrDtorFn = void (*)(void* self);
+using BiLogStorageInitFn = bool (*)(void* self);
 
 LogMultiFn g_origLogMulti = nullptr;
 SubmitHintFn g_origSubmitHint = nullptr;
@@ -669,9 +674,39 @@ LoadResourceFn g_origLoadResource = nullptr;
 OnBeforeCmdLineFn g_origOnBeforeCmdLine = nullptr;
 CefStrCtorFn g_cefStrCtor = nullptr;
 CefStrDtorFn g_cefStrDtor = nullptr;
+BiLogStorageInitFn g_origBiLogStorageInit = nullptr;
+volatile int32_t* g_minLogLevelPtr = nullptr;
+std::atomic<int32_t> g_savedMinLogLevel{0};
+
+constexpr int32_t kNativeLogFatal = 3;
 
 constexpr char kWalPragmas[] =
-    "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA secure_delete=OFF;";
+    "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA secure_delete=OFF; "
+    "PRAGMA journal_size_limit=4194304; PRAGMA wal_autocheckpoint=200;";
+constexpr char kWalCheckpoint[] = "PRAGMA wal_checkpoint(TRUNCATE);";
+
+void syncNativeLogLevel() {
+    if (!g_minLogLevelPtr) return;
+    bool mute = isFeatureEnabled(OptimizePerf);
+    int32_t want = mute ? kNativeLogFatal : g_savedMinLogLevel.load(std::memory_order_acquire);
+    InterlockedExchange(reinterpret_cast<volatile LONG*>(g_minLogLevelPtr), static_cast<LONG>(want));
+    if (g_shared) InterlockedExchange(&g_shared->nativeLogMuted, mute ? 1 : 0);
+}
+
+void hookSetMinLogLevel(int32_t level) {
+    int32_t clamped = level < kNativeLogFatal ? level : kNativeLogFatal;
+    g_savedMinLogLevel.store(clamped, std::memory_order_release);
+    syncNativeLogLevel();
+}
+
+bool hookBiLogStorageInit(void* self) {
+    // Returning false cleanly exits AddLog/Zip/Send before touching Log\Upload\bilog.zip.*.
+    if (isFeatureEnabled(BlockTelemetry)) {
+        InterlockedIncrement(&g_shared->biStorageBlockedCount);
+        return false;
+    }
+    return g_origBiLogStorageInit(self);
+}
 
 void hookLogMulti(void* controller, const void* batch) {
     // The caller owns the batch. Drop it before the SDK can queue it.
@@ -771,6 +806,7 @@ bool hookSqlOpenInternal(void* self, const void* path, int retry) {
     if (ok && self && isFeatureEnabled(OptimizeStorage) && g_sqlExecTimeout) {
         if (g_sqlExecTimeout(self, kWalPragmas, 1000000)) {
             InterlockedIncrement(&g_shared->sqlWalCount);
+            g_sqlExecTimeout(self, kWalCheckpoint, 100000);
         }
     }
     return ok;
@@ -782,6 +818,7 @@ void hookWebDbOpen(void* self, const void* path) {
         void* db = *reinterpret_cast<void**>(static_cast<uint8_t*>(self) + 8);
         if (db && g_sqliteExec(db, kWalPragmas, nullptr, nullptr, nullptr) == 0) {
             InterlockedIncrement(&g_shared->webDbWalCount);
+            g_sqliteExec(db, kWalCheckpoint, nullptr, nullptr, nullptr);
         }
     }
 }
@@ -1127,6 +1164,56 @@ uint32_t installCleanupHooks(HMODULE mod, const uint8_t* imgBase, const uint8_t*
             }
         }
     }
+    if (uint8_t* addr = findPattern(
+            imgBase, textBase, textSize, 0x484a30,
+            "48 89 4c 24 08 55 57 48 81 ec a8 0f 00 00 48 8d 6c 24 30 48 8d 7c 24 30 "
+            "b9 be 02 00 00 b8 cc cc cc cc f3 ab 48 8b 8c 24 c8 0f 00 00 "
+            "48 8b 05 ?? ?? ?? ?? 48 33 c5 48 89 85 68 0f 00 00 "
+            "c7 85 04 0f 00 00 00 00 00 00 48 8d 0d ?? ?? ?? ?? e8 ?? ?? ?? ?? "
+            "48 8b 8d 90 0f 00 00 e8 ?? ?? ?? ?? 0f b6 c0 85 c0 74 07 b0 01 e9")) {
+        if (installDetour(addr, reinterpret_cast<void*>(&hookBiLogStorageInit), 14,
+                          reinterpret_cast<void**>(&g_origBiLogStorageInit))) {
+            mask |= PatchBiLogStorage;
+        }
+    }
+    // Mute native LOG(INFO/WARNING/ERROR) writes to cloudmusic.elog under OptimizePerf by
+    // raising Chromium's g_min_log_level to LOG_FATAL (3) and replacing the 17-byte setter.
+    {
+        uint8_t* setAddr = findPattern(
+            imgBase, textBase, textSize, 0x60a430,
+            "b8 03 00 00 00 3b c8 0f 4c c1 89 05 ?? ?? ?? ?? c3");
+        uint8_t* getAddr = findPattern(
+            imgBase, textBase, textSize, 0x609ad0,
+            "8b 05 ?? ?? ?? ?? c3 cc cc cc cc cc cc cc cc cc "
+            "48 83 ec 38 48 8b c1 48 8b 0d ?? ?? ?? ?? 48 85 c9 74 1d");
+        if (setAddr && getAddr) {
+            int32_t setDisp = 0, getDisp = 0;
+            memcpy(&setDisp, setAddr + 12, sizeof(setDisp));
+            memcpy(&getDisp, getAddr + 2, sizeof(getDisp));
+            uint8_t* setTarget = setAddr + 16 + setDisp;
+            uint8_t* getTarget = getAddr + 6 + getDisp;
+            if (setTarget == getTarget) {
+                g_minLogLevelPtr = reinterpret_cast<volatile int32_t*>(setTarget);
+                int32_t cur = static_cast<int32_t>(
+                    InterlockedCompareExchange(reinterpret_cast<volatile LONG*>(g_minLogLevelPtr), 0, 0));
+                g_savedMinLogLevel.store(cur, std::memory_order_release);
+                uint8_t jmpHook[17];
+                memset(jmpHook, 0x90, sizeof(jmpHook));
+                jmpHook[0] = 0xFF;
+                jmpHook[1] = 0x25;
+                jmpHook[2] = 0x00;
+                jmpHook[3] = 0x00;
+                jmpHook[4] = 0x00;
+                jmpHook[5] = 0x00;
+                uint64_t hookAddr = reinterpret_cast<uint64_t>(&hookSetMinLogLevel);
+                memcpy(jmpHook + 6, &hookAddr, sizeof(hookAddr));
+                if (writeCode(setAddr, jmpHook, sizeof(jmpHook))) {
+                    syncNativeLogLevel();
+                    mask |= PatchNativeLogLevel;
+                }
+            }
+        }
+    }
     return mask;
 }
 
@@ -1300,7 +1387,8 @@ char* __cdecl apiControl(void** args) {
             "\"biBlockedCount\":%ld,\"biUploadBlockedCount\":%ld,\"apmBlockedCount\":%ld,"
             "\"vipBlockedCount\":%ld,\"pushBlockedCount\":%ld,\"cooperBlockedCount\":%ld,\"p2pBlockedCount\":%ld,"
             "\"perfMonBlockedCount\":%ld,\"apmInitBlockedCount\":%ld,\"sqlWalCount\":%ld,\"webDbWalCount\":%ld,"
-            "\"cssStrippedCount\":%ld,\"cssSavedKB\":%ld,\"cmdLinePatched\":%ld}",
+            "\"cssStrippedCount\":%ld,\"cssSavedKB\":%ld,\"cmdLinePatched\":%ld,"
+            "\"biStorageBlockedCount\":%ld,\"nativeLogMuted\":%s}",
             sharedValue(g_shared->mainReady) ? "true" : "false",
             (disabled & FixLyricTiming) ? "false" : "true",
             patches,
@@ -1329,7 +1417,9 @@ char* __cdecl apiControl(void** args) {
             sharedValue(g_shared->webDbWalCount),
             sharedValue(g_shared->cssStrippedCount),
             sharedValue(g_shared->cssSavedBytes) / 1024,
-            sharedValue(g_shared->cmdLinePatched));
+            sharedValue(g_shared->cmdLinePatched),
+            sharedValue(g_shared->biStorageBlockedCount),
+            sharedValue(g_shared->nativeLogMuted) ? "true" : "false");
     } else {
         snprintf(g_retBuf, sizeof(g_retBuf), "{\"ok\":false}");
     }
