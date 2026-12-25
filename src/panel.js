@@ -285,6 +285,39 @@
     border-radius: 10px;
 }
 .ncm-tweaks-config .nt-row:active .nt-track { --nt-thumb-size: 21px; }
+.ncm-tweaks-config .nt-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin: 2px 4px 0;
+    color: var(--nt-muted);
+    font-size: 12px;
+}
+.ncm-tweaks-config .nt-links {
+    display: inline-flex;
+    align-items: center;
+    gap: 12px;
+}
+.ncm-tweaks-config .nt-link {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--nt-muted);
+    font: inherit;
+    font-weight: 500;
+    cursor: pointer;
+    text-decoration: none;
+    transition: color 160ms var(--nt-ease);
+}
+@media (hover: hover) {
+    .ncm-tweaks-config .nt-link:hover { color: var(--nt-ink); text-decoration: underline; }
+}
+.ncm-tweaks-config .nt-link:focus-visible {
+    outline: 2px solid var(--nt-ink);
+    outline-offset: 2px;
+    border-radius: 4px;
+}
 @media (prefers-reduced-motion: reduce) {
     .ncm-tweaks-config .nt-lang button,
     .ncm-tweaks-config .nt-row,
@@ -342,7 +375,9 @@
             hideSidebarPodcasts: "Podcasts",
             hideSidebarFollowing: "Following",
             hideSidebarRoam: "Roam",
-            hideSidebarRedDots: "Red dots"
+            hideSidebarRedDots: "Red dots",
+            linkSource: "GitHub",
+            linkIssues: "Report an issue"
         },
         zh: {
             langGroup: "界面语言",
@@ -352,21 +387,23 @@
             secPerformance: "性能优化",
             secPlayback: "播放与网络",
             secSidebar: "侧边栏",
-            blockTelemetry: ["拦截遥测上报", "阻止网页追踪、BI/Dawn、广告统计与 APM 上报（完全生效需重启）。"],
-            blockPromoPopups: ["拦截推广弹窗", "屏蔽 VIP 弹窗、广告接口、自动收银台与 360 推广，不影响手动开通。"],
-            blockPushToasts: ["拦截桌面推荐通知", "屏蔽日推、沉浸与功能推荐弹窗，保留「一起听」邀请。"],
-            disableBarBlur: ["修复播放页底栏闪烁", "关闭播放页底部毛玻璃模糊以消除画面闪烁。"],
+            blockTelemetry: ["拦截遥测上报", "阻止网页追踪、使用统计、广告埋点与性能上报（重启后完全生效）。"],
+            blockPromoPopups: ["拦截推广弹窗", "屏蔽 VIP 弹窗、广告、自动续费页与 360 推广，不影响手动开通。"],
+            blockPushToasts: ["拦截桌面推荐通知", "屏蔽日推、功能与活动推荐通知，保留「一起听」邀请。"],
+            disableBarBlur: ["修复播放页底栏闪烁", "关闭播放页底部毛玻璃效果以消除画面闪烁。"],
             hideHomeBanners: ["隐藏首页精选活动", "隐藏首页「精选活动」横幅（关闭后重新进入首页恢复）。"],
-            hidePetIcon: ["隐藏宠物图标", "隐藏顶部桌面宠物按钮（关闭后重启恢复）。"],
-            optimizePerf: ["降低后台与渲染开销", "暂停待机动画、去除扁平模糊、静音调试日志并恢复遮挡休眠（部分重启生效）。"],
-            optimizeStorage: ["优化数据库与缓存", "启用有上限的 SQLite WAL（重启生效）并限制本地接口缓存。"],
+            hidePetIcon: ["隐藏宠物图标", "隐藏顶部宠物入口（关闭后需重启恢复）。"],
+            optimizePerf: ["降低后台与渲染开销", "暂停不可见待机动画、关闭多余模糊、减少冗余日志并恢复窗口遮挡休眠（部分需重启）。"],
+            optimizeStorage: ["优化数据库与缓存", "启用 SQLite WAL（需重启）并限制数据库日志与本地接口缓存大小。"],
             fixLyricTiming: ["修复歌词同步偏移", "修复播放、拖动进度条及重启后的歌词延迟与错位。"],
-            blockP2P: ["禁用 P2P 后台上传", "跳过迅雷 P2P 代理改为直连曲库（重启生效）。"],
+            blockP2P: ["禁用 P2P 后台上传", "跳过迅雷 P2P 代理改为直连曲库（需重启）。"],
             cleanSidebar: ["精简左侧边栏", "隐藏勾选的侧边栏入口与红点提醒。"],
             hideSidebarPodcasts: "播客",
             hideSidebarFollowing: "关注",
             hideSidebarRoam: "漫游",
-            hideSidebarRedDots: "红点"
+            hideSidebarRedDots: "红点",
+            linkSource: "GitHub",
+            linkIssues: "问题反馈"
         }
     };
 
@@ -423,6 +460,19 @@
         if (cls) el.className = cls;
         if (text) el.textContent = text;
         return el;
+    }
+
+    var REPO_URL = "https://github.com/eepytofu/ncm-tweaks";
+    var ISSUES_URL = REPO_URL + "/issues";
+
+    function openExternal(url) {
+        try {
+            if (root.betterncm && root.betterncm.ncm && typeof root.betterncm.ncm.openUrl === "function") {
+                root.betterncm.ncm.openUrl(url);
+                return;
+            }
+        } catch (err) {}
+        try { root.open(url, "_blank", "noopener"); } catch (err) {}
     }
 
     function stopSpace(event) {
@@ -532,6 +582,23 @@
             });
         });
 
+        var footer = el.appendChild(make("div", "nt-footer"));
+        footer.appendChild(make("span", null, "v" + api.version));
+        var links = footer.appendChild(make("div", "nt-links"));
+        var sourceLink = make("button", "nt-link");
+        sourceLink.type = "button";
+        sourceLink.dataset.ntLink = "source";
+        sourceLink.onkeydown = stopSpace;
+        sourceLink.onclick = function () { openExternal(REPO_URL); };
+        links.appendChild(sourceLink);
+
+        var issuesLink = make("button", "nt-link");
+        issuesLink.type = "button";
+        issuesLink.dataset.ntLink = "issues";
+        issuesLink.onkeydown = stopSpace;
+        issuesLink.onclick = function () { openExternal(ISSUES_URL); };
+        links.appendChild(issuesLink);
+
         function setLanguage(lang) {
             var t = TEXT[lang];
             el.lang = lang === "zh" ? "zh-CN" : "en";
@@ -557,6 +624,8 @@
                     branch.buttons[key].textContent = t[key];
                 });
             });
+            sourceLink.textContent = t.linkSource;
+            issuesLink.textContent = t.linkIssues;
         }
 
         var last;

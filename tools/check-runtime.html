@@ -16,6 +16,8 @@
         getItem: () => '{"hidePetIcon":true,"blockP2P":"false","lang":"bad","unknown":1}',
         setItem: (key, value) => writes.push(JSON.parse(value))
     } });
+    const openedUrls = [];
+    window.betterncm = { ncm: { openUrl: url => openedUrls.push(url) } };
     window.betterncm_native = { native_plugin: { call(name, [cmd]) {
         if (name === "ncm_tweaks.control" && cmd.startsWith("set:")) commands.push(cmd);
         return '{"ok":true}';
@@ -67,6 +69,13 @@
         check(!api.hideFollowRedDot && commands.length === 1, "no native writes for UI settings");
         check(label === panel.querySelector(".nt-label").firstChild, "switches preserve label nodes");
         check(document.querySelectorAll("[data-nt-role=pet], [data-nt-bncm-wrap]").length === 2, "header wiring");
+        panel.querySelector('[data-nt-link="source"]').click();
+        panel.querySelector('[data-nt-link="issues"]').click();
+        check(
+            openedUrls[0] === "https://github.com/eepytofu/ncm-tweaks" &&
+            openedUrls[1] === "https://github.com/eepytofu/ncm-tweaks/issues",
+            "panel source and issue links"
+        );
 
         const manager = document.querySelector(".better-ncm-manager");
         manager.appendChild(market._getConfigElement());
