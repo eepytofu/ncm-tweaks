@@ -1,46 +1,47 @@
 # NCM Tweaks
 
-English | [简体中文](README.zh-CN.md)
+简体中文 | [English](README.en.md)
 
-A [BetterNCM 1.3.4](https://github.com/std-microblock/chromatic/releases/tag/1.3.4) plugin for NetEase Cloud Music 3.x on Windows that fixes lyric timing, cuts idle CPU, memory, and disk bloat, blocks telemetry, promo popups, and P2P upload, and cleans up the desktop interface.
+适用于 Windows 版网易云音乐 3.x 的 BetterNCM 插件，专注歌词同步、性能优化、隐私拦截与界面精简。
 
-## What it does
+![NCM Tweaks 设置面板](docs/settings.webp)
 
-- Keeps lyrics in sync during playback, after seeking, and after reopening the app (DirectSound playback and seeking are live-verified on 3.1.46.205697; default WASAPI verified on 3.1.45.205680).
-- Cuts idle CPU/GPU wakeups and startup overhead by pausing hidden animations, restoring Chromium window occlusion throttling, deferring Now Playing until first open, trimming list/lyric work, and muting verbose JS and native debug log writes.
-- Switches local databases to bounded SQLite WAL mode and caps the local API request cache so database size stays small instead of growing to hundreds of megabytes.
-- Blocks web trackers, exposure observers, desktop usage logs, and network performance reporting.
-- Stops desktop VIP popups, automatic in-app offers, and 360 promos without affecting manual VIP checkout.
-- Drops desktop push toasts (daily song, feature, and immersive notifications) while keeping Listen Together invites.
-- Disables the Xunlei P2P background proxy on next launch so audio streams directly instead of using your upload bandwidth.
-- Fixes BetterNCM's header icon spacing and closes the BetterNCM menu automatically when you navigate to another page in NCM 3.x.
-- Optionally removes Now Playing bar flicker, hides Home ad banners, hides the desktop pet button, and trims selected sidebar tabs and red dots.
-- Includes an EN / 中文 language toggle in the plugin settings panel.
+## 功能
 
-BetterNCM header and navigation, Home layout shift and carousel sizing, cached playlist startup bounce, marquee focus, boot CSS sourcemap stripping, search timer cleanup, lyric update overhead, and wheel scroll lag fixes run automatically. Preferences, latency-sensitive lyric timing, P2P, storage, and performance tradeoffs can be toggled individually under BetterNCM -> NCM Tweaks.
+- 修复播放、拖动进度条及重启后的歌词延迟与错位。
+- 暂停不可见的待机动画、恢复窗口遮挡休眠、延迟加载播放页并减少冗余日志，降低待机占用与启动开销。
+- 启用 SQLite WAL 模式并限制日志与接口缓存大小，防止数据库体积膨胀。
+- 拦截网页追踪、使用统计、广告埋点与性能上报；屏蔽 VIP 弹窗、自动续费页、360 推广及日推等桌面推荐通知（保留「一起听」邀请，不影响手动开通会员）。
+- 禁用迅雷 P2P 后台代理，改为直连曲库，不再占用上传带宽。
+- 修复 BetterNCM 顶栏间距、3.x 页面跳转与首页布局抖动及滚动卡顿；可选关闭播放页底栏闪烁、隐藏首页「精选活动」横幅、顶部宠物入口及左侧边栏入口与红点。
 
-## Requirements
+## 环境要求
 
-- NetEase Cloud Music 3.1.46.205697 on Windows (64-bit), live-verified. Later client updates can disable individual fixes when matching code changes.
-- [BetterNCM 1.3.4](https://github.com/std-microblock/chromatic/releases/tag/1.3.4).
-- A 64-bit MinGW-w64 `g++` compiler (for example from [WinLibs](https://winlibs.com/)) to build the native module.
+- Windows 64 位网易云音乐 3.1.45+（已在 3.1.46.205697 实测；后续客户端更新如改动对应代码，个别修复会自动停用）。
+- [BetterNCM 1.3.4](https://github.com/std-microblock/chromatic/releases/tag/1.3.4)。
 
-## Install
+## 安装
 
-1. Clone this repository into your BetterNCM dev plugins folder (by default `C:\betterncm\plugins_dev\ncm-tweaks`).
-2. Close NetEase Cloud Music completely and build the native plugin:
+从 [Releases](https://github.com/eepytofu/ncm-tweaks/releases) 下载 `.plugin` 文件，放入 BetterNCM 插件目录（默认 `C:\betterncm\plugins`）后重启网易云音乐。
+
+界面布局、页面跳转与滚动修复自动生效，其余功能在 BetterNCM -> NCM Tweaks 中按需开关（标有「需重启」的选项在下次启动后生效）。
+
+### 从源码编译
+
+需要 64 位 MinGW-w64 `g++` 编译器（例如 [WinLibs](https://winlibs.com/)）。
+
+1. 将本仓库克隆到 BetterNCM 开发插件目录（默认 `C:\betterncm\plugins_dev\ncm-tweaks`）。
+2. 完全退出网易云音乐后编译原生模块：
 
 ```powershell
 cd C:\betterncm\plugins_dev\ncm-tweaks
 .\native\build.ps1
 ```
 
-If `g++` is not in `PATH`, pass `-Gxx "path\to\g++.exe"` or set `$env:GXX`.
+若 `g++` 不在 `PATH` 中，可传入 `-Gxx "path\to\g++.exe"` 或设置 `$env:GXX`。
 
-3. Launch NetEase Cloud Music and open BetterNCM -> NCM Tweaks to configure options.
+3. 重新启动网易云音乐。
 
-Changing "Disable P2P upload", window occlusion throttling, native log muting, or SQLite WAL mode takes effect on the next launch.
+## 许可
 
-## License
-
-[MIT](LICENSE)
+[GPL-3.0](LICENSE)

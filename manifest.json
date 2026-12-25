@@ -5,9 +5,14 @@
     "slug": "ncm-tweaks",
     "version": "0.4.1",
     "author": "eepytofu",
-    "description": "Native audio timing fixes, performance/storage optimizations, telemetry/promo/P2P blocking, and UI cleanup for NetEase Cloud Music",
-    "betterncm_version": ">=1.0.0",
+    "author_link": "https://github.com/eepytofu",
+    "description": "修复歌词延迟、降低待机与磁盘占用、拦截遥测推广与 P2P，并精简界面",
+    "preview": "preview.webp",
+    "type": "extension",
+    "betterncm_version": ">=1.3.4",
+    "ncm-version-req": ">=3.1.45",
     "ncm3-compatible": true,
+    "require_restart": true,
     "native_plugin": "backend.dll",
     "injects": {
         "Main": [
