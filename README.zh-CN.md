@@ -21,7 +21,7 @@ BetterNCM 顶栏与页面跳转、轮播尺寸、已缓存歌单启动回弹、�
 
 ## 环境要求
 
-- Windows 64 位网易云音乐 `3.1.45.205680`（已实机验证）。该版本未启用光栅线程覆盖，客户端沿用自身设置；后续客户端更新如改动对应代码，可能导致个别修复停用。
+- Windows 64 位网易云音乐 3.1.46.205697（已实机验证）。后续客户端更新如改动对应代码，可能导致个别修复停用。
 - [BetterNCM 1.3.4](https://github.com/std-microblock/chromatic/releases/tag/1.3.4)。
 - 64 位 MinGW-w64 `g++` 编译器（例如 [WinLibs](https://winlibs.com/)），用于编译原生模块。
 

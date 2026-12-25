@@ -953,21 +953,21 @@ bool patchIatEntry(HMODULE mod, const char* funcName, void* hookFn, void** outOr
 uint32_t installCleanupHooks(HMODULE mod, const uint8_t* imgBase, const uint8_t* textBase, size_t textSize) {
     uint32_t mask = 0;
     if (uint8_t* addr = findPattern(
-            imgBase, textBase, textSize, 0x97270,
+            imgBase, textBase, textSize, 0x97a70,
             "48 89 54 24 10 48 89 4c 24 08 48 81 ec 68 04 00 00 48 8b 05 ?? ?? ?? ??")) {
         if (installDetour(addr, reinterpret_cast<void*>(&hookLogMulti), 17, reinterpret_cast<void**>(&g_origLogMulti))) {
             mask |= PatchBiReports;
         }
     }
     if (uint8_t* addr = findPattern(
-            imgBase, textBase, textSize, 0xa0cb0,
+            imgBase, textBase, textSize, 0xa14b0,
             "44 89 4c 24 20 4c 89 44 24 18 48 89 54 24 10 48 89 4c 24 08 48 81 ec b8 05 00 00")) {
         if (installDetour(addr, reinterpret_cast<void*>(&hookBiOnUpload), 15, reinterpret_cast<void**>(&g_origBiOnUpload))) {
             mask |= PatchBiUploads;
         }
     }
     if (uint8_t* addr = findPattern(
-            imgBase, textBase, textSize, 0x124e090,
+            imgBase, textBase, textSize, 0x1258140,
             "48 89 54 24 10 48 89 4c 24 08 55 57 48 81 ec c8 03 00 00 48 8d 6c 24 20 48 8d 7c 24 20 "
             "b9 8a 00 00 00 b8 cc cc cc cc f3 ab 48 8b 8c 24 e8 03 00 00 c7 85 64 03 00 00 00 00 00 00 "
             "48 8d 0d ?? ?? ?? ?? e8 ?? ?? ?? ?? 48 83 3d ?? ?? ?? ?? 00")) {
@@ -986,7 +986,7 @@ uint32_t installCleanupHooks(HMODULE mod, const uint8_t* imgBase, const uint8_t*
         mask |= PatchApmTrigger;
     }
     if (uint8_t* addr = findPattern(
-            imgBase, textBase, textSize, 0x17b920,
+            imgBase, textBase, textSize, 0x17c140,
             "48 89 5c 24 10 48 89 74 24 18 48 89 7c 24 20 55 48 8d ac 24 60 ff ff ff "
             "48 81 ec a0 01 00 00 48 8b 05 ?? ?? ?? ?? 48 33 c4 48 89 85 90 00 00 00 "
             "48 8b d9 33 f6 89 74 24 20 40 38 71 10 74 07 33 c0")) {
@@ -995,7 +995,7 @@ uint32_t installCleanupHooks(HMODULE mod, const uint8_t* imgBase, const uint8_t*
         }
     }
     if (uint8_t* addr = findPattern(
-            imgBase, textBase, textSize, 0x10cd600,
+            imgBase, textBase, textSize, 0x10d76b0,
             "48 89 4c 24 08 55 57 48 81 ec 08 01 00 00 48 8d 6c 24 20 "
             "48 8d 0d ?? ?? ?? ?? e8 ?? ?? ?? ?? e8 ?? ?? ?? ?? "
             "89 45 04 83 7d 04 04 7d 04 32 c0 eb 02 b0 01")) {
@@ -1005,7 +1005,7 @@ uint32_t installCleanupHooks(HMODULE mod, const uint8_t* imgBase, const uint8_t*
     }
     // Re-enable Chromium window occlusion throttling by skipping ",CalculateNativeWinOcclusion" append.
     if (uint8_t* addr = findPattern(
-            imgBase, textBase, textSize, 0xd93f82,
+            imgBase, textBase, textSize, 0xd94922,
             "48 8d 15 ?? ?? ?? ?? 48 8d 4d 48 e8 ?? ?? ?? ?? "
             "48 8d 55 48 48 8d 8d 18 0c 00 00 e8 ?? ?? ?? ?? 90 "
             "48 8d 15 ?? ?? ?? ?? 48 8d 8d 48 0c 00 00")) {
@@ -1020,7 +1020,7 @@ uint32_t installCleanupHooks(HMODULE mod, const uint8_t* imgBase, const uint8_t*
         }
     }
     if (uint8_t* addr = findPattern(
-            imgBase, textBase, textSize, 0x7f020,
+            imgBase, textBase, textSize, 0x7f820,
             "48 89 5c 24 10 48 89 74 24 18 57 48 81 ec 70 01 00 00 "
             "33 ff 48 8b f1 89 bc 24 80 01 00 00 e8 ?? ?? ?? ?? "
             "85 c0 0f 8f 86 00 00 00 bf 01 00 00 00")) {
@@ -1029,7 +1029,7 @@ uint32_t installCleanupHooks(HMODULE mod, const uint8_t* imgBase, const uint8_t*
         }
     }
     if (uint8_t* addr = findPattern(
-            imgBase, textBase, textSize, 0x19f340,
+            imgBase, textBase, textSize, 0x19fb60,
             "48 89 5c 24 10 48 89 74 24 18 48 89 7c 24 20 55 41 56 41 57 "
             "48 8d ac 24 30 fe ff ff 48 81 ec d0 02 00 00")) {
         if (installDetour(addr, reinterpret_cast<void*>(&hookApmWrapperInit), 15, reinterpret_cast<void**>(&g_origApmWrapperInit))) {
@@ -1037,7 +1037,7 @@ uint32_t installCleanupHooks(HMODULE mod, const uint8_t* imgBase, const uint8_t*
         }
     }
     if (uint8_t* execAddr = findPattern(
-            imgBase, textBase, textSize, 0x8fcf80,
+            imgBase, textBase, textSize, 0x8fd7d0,
             "48 89 5c 24 10 48 89 74 24 18 57 48 83 ec 30 "
             "48 8b 19 48 8b f2 48 8b f9 48 85 db 75")) {
         g_sqlExecTimeout = reinterpret_cast<SqlExecTimeoutFn>(execAddr);
@@ -1067,7 +1067,7 @@ uint32_t installCleanupHooks(HMODULE mod, const uint8_t* imgBase, const uint8_t*
     }
     if (g_sqlExecTimeout) {
         if (uint8_t* addr = findPattern(
-                imgBase, textBase, textSize, 0x8fe080,
+                imgBase, textBase, textSize, 0x8fe8d0,
                 "48 89 5c 24 18 48 89 74 24 20 55 57 41 54 41 56 41 57 "
                 "48 8b ec 48 81 ec 80 00 00 00 48 8b 05 ?? ?? ?? ?? "
                 "48 33 c4 48 89 45 f8 45 33 e4 45 8b f0 4c 8b fa 48 8b f9 4c 39 21 0f 85")) {
@@ -1078,7 +1078,7 @@ uint32_t installCleanupHooks(HMODULE mod, const uint8_t* imgBase, const uint8_t*
     }
     if (g_sqliteExec) {
         if (uint8_t* addr = findPattern(
-                imgBase, textBase, textSize, 0x12d4700,
+                imgBase, textBase, textSize, 0x12de7b0,
                 "48 89 54 24 10 48 89 4c 24 08 55 57 48 81 ec 98 05 00 00 "
                 "48 8d 6c 24 30 48 8d 7c 24 30 b9 fa 00 00 00 b8 cc cc cc cc f3 ab "
                 "48 8b 8c 24 b8 05 00 00 48 8b 05 ?? ?? ?? ?? 48 33 c5 "
@@ -1092,7 +1092,7 @@ uint32_t installCleanupHooks(HMODULE mod, const uint8_t* imgBase, const uint8_t*
         }
     }
     if (uint8_t* addr = findPattern(
-            imgBase, textBase, textSize, 0xd64190,
+            imgBase, textBase, textSize, 0xd649e0,
             "4c 89 44 24 18 48 89 54 24 10 48 89 4c 24 08 55 57 b8 d8 1a 00 00 "
             "e8 ?? ?? ?? ?? 48 2b e0 48 8d 6c 24 40 48 8d 7c 24 40 b9 26 05 00 00")) {
         if (installDetour(addr, reinterpret_cast<void*>(&hookLoadResource), 15, reinterpret_cast<void**>(&g_origLoadResource))) {
@@ -1104,19 +1104,20 @@ uint32_t installCleanupHooks(HMODULE mod, const uint8_t* imgBase, const uint8_t*
     {
         int16_t cmdBytes[64];
         size_t cmdLen = parsePattern(
-            "4c 89 44 24 18 48 89 54 24 10 48 89 4c 24 08 55 57 b8 08 10 00 00 "
-            "e8 ?? ?? ?? ?? 48 2b e0 48 8d 6c 24 20 48 8d 7c 24 20 b9 da 02 00 00",
+            "4c 89 44 24 18 48 89 54 24 10 48 89 4c 24 08 55 57 b8 68 10 00 00 "
+            "e8 ?? ?? ?? ?? 48 2b e0 48 8d 6c 24 20 48 8d 7c 24 20 b9 f2 02 00 00",
             cmdBytes, sizeof(cmdBytes) / sizeof(cmdBytes[0]));
-        const uint8_t* cand = imgBase + 0xd93700;
+        const uint8_t* cand = imgBase + 0xd940a0;
         if (cmdLen > 0 && cand >= textBase && cand + 0xB60 <= textBase + textSize &&
             matchPatternAt(cand, cmdBytes, cmdLen) &&
-            cand[0xB02] == 0xE8 && cand[0xB59] == 0xE8) {
+            cand[0xB02] == 0xE8 && cand[0xB4E] == 0xFF && cand[0xB4F] == 0x50 &&
+            cand[0xB50] == 0x78 && cand[0xB59] == 0xE8) {
             int32_t relCtor = 0, relDtor = 0;
             memcpy(&relCtor, cand + 0xB03, sizeof(relCtor));
             memcpy(&relDtor, cand + 0xB5A, sizeof(relDtor));
             const uint8_t* ctor = cand + 0xB02 + 5 + relCtor;
             const uint8_t* dtor = cand + 0xB59 + 5 + relDtor;
-            if (ctor == imgBase + 0x650f0 && dtor == imgBase + 0x64f70) {
+            if (ctor == imgBase + 0x658f0 && dtor == imgBase + 0x65770) {
                 g_cefStrCtor = reinterpret_cast<CefStrCtorFn>(const_cast<uint8_t*>(ctor));
                 g_cefStrDtor = reinterpret_cast<CefStrDtorFn>(const_cast<uint8_t*>(dtor));
                 if (installDetour(const_cast<uint8_t*>(cand), reinterpret_cast<void*>(&hookOnBeforeCmdLine), 15,
@@ -1133,7 +1134,7 @@ uint32_t installAudioHooks(const uint8_t* imgBase, const uint8_t* textBase, size
                            uint8_t* readFrameSite) {
     if (!readFrameSite) return 0;
     uint8_t* decodeLoopSite = findPattern(
-        imgBase, textBase, textSize, 0x10a7c24,
+        imgBase, textBase, textSize, 0x10b1cd4,
         "83 78 6c 00 74 ?? 48 8b 85 ?? ?? 00 00 83 78 68 00 74 ?? 48 8b 85 ?? ?? 00 00 48 83 c0 30 48 8b c8 e8 ?? ?? ?? ?? 48 8b c8 e8 ?? ?? ?? ?? f2 0f 11 85");
     if (!decodeLoopSite) return 0;
     uint32_t mask = 0;
@@ -1152,7 +1153,7 @@ uint32_t installAudioHooks(const uint8_t* imgBase, const uint8_t* textBase, size
 
     // 3. Hook AudioStream::Seek (20-byte clean prologue).
     if (uint8_t* addr = findPattern(
-            imgBase, textBase, textSize, 0x10a7de0,
+            imgBase, textBase, textSize, 0x10b1e90,
             "f2 0f 11 4c 24 10 48 89 4c 24 08 55 57 48 81 ec 28 01 00 00 48 8d 6c 24 20 48 8d 0d ?? ?? ?? ?? e8 ?? ?? ?? ?? 48 8b 85 20 01 00 00 48 83 c0 38 48 8b c8 e8")) {
         if (installDetour(addr, reinterpret_cast<void*>(&hookStreamSeek), 20, reinterpret_cast<void**>(&g_origStreamSeek))) {
             mask |= PatchStreamSeek;
@@ -1161,7 +1162,7 @@ uint32_t installAudioHooks(const uint8_t* imgBase, const uint8_t* textBase, size
 
     // 4. Hook AudioStream::CheckSeek (15-byte clean prologue).
     if (uint8_t* addr = findPattern(
-            imgBase, textBase, textSize, 0x10a6050,
+            imgBase, textBase, textSize, 0x10b0100,
             "4c 89 44 24 18 48 89 54 24 10 48 89 4c 24 08 55 57 48 81 ec 08 01 00 00 48 8d 6c 24 20 48 8d 0d ?? ?? ?? ?? e8 ?? ?? ?? ?? 48 8b 85 00 01 00 00 83 78 40 01 0f 85")) {
         if (installDetour(addr, reinterpret_cast<void*>(&hookStreamCheckSeek), 15, reinterpret_cast<void**>(&g_origStreamCheckSeek))) {
             mask |= PatchStreamCheck;
@@ -1171,7 +1172,7 @@ uint32_t installAudioHooks(const uint8_t* imgBase, const uint8_t* textBase, size
 
     // 5. Hook DirectSound::Reset (14-byte clean prologue).
     if (uint8_t* addr = findPattern(
-            imgBase, textBase, textSize, 0x107bdd0,
+            imgBase, textBase, textSize, 0x1085e80,
             "48 89 4c 24 08 55 57 48 81 ec 78 02 00 00 48 8d 6c 24 20 c7 85 24 02 00 00 00 00 00 00 48 8d 0d ?? ?? ?? ?? e8 ?? ?? ?? ?? 48 8b 85 70 02 00 00 48 c7 80 68 01 00 00 00 00 00 00")) {
         if (installDetour(addr, reinterpret_cast<void*>(&hookDsReset), 14, reinterpret_cast<void**>(&g_origDsReset))) {
             mask |= PatchDsReset;
@@ -1180,7 +1181,7 @@ uint32_t installAudioHooks(const uint8_t* imgBase, const uint8_t* textBase, size
 
     // 6. Hook DirectSound::WaitPlay (14-byte clean prologue).
     if (uint8_t* addr = findPattern(
-            imgBase, textBase, textSize, 0x107ce40,
+            imgBase, textBase, textSize, 0x1086ef0,
             "48 89 4c 24 08 55 57 48 81 ec b8 03 00 00 48 8d 6c 24 20 48 8d 7c 24 20 b9 86 00 00 00 b8 cc cc cc cc f3 ab 48 8b 8c 24 d8 03 00 00 c7 85 64 03 00 00 00 00 00 00 48 8d 0d ?? ?? ?? ?? e8 ?? ?? ?? ?? 48 8b 85 b0 03 00 00 48 83 b8 48 01 00 00 00")) {
         if (installDetour(addr, reinterpret_cast<void*>(&hookDsWaitPlay), 14, reinterpret_cast<void**>(&g_origDsWaitPlay))) {
             mask |= PatchDsWaitPlay;
@@ -1189,7 +1190,7 @@ uint32_t installAudioHooks(const uint8_t* imgBase, const uint8_t* textBase, size
 
     // 7. Hook DirectSound::Write (16-byte clean prologue).
     if (uint8_t* addr = findPattern(
-            imgBase, textBase, textSize, 0x107b7e0,
+            imgBase, textBase, textSize, 0x1085890,
             "f2 0f 11 5c 24 20 44 89 44 24 18 48 89 54 24 10 48 89 4c 24 08 55 57 48 81 ec 08 01 00 00 48 8d 6c 24 20 48 8d 0d ?? ?? ?? ?? e8 ?? ?? ?? ?? f2 0f 10 9d 18 01 00 00 44 8b 85 10 01 00 00 48 8b 95 08 01 00 00 48 8b 8d 00 01 00 00 e8")) {
         if (installDetour(addr, reinterpret_cast<void*>(&hookDsWrite), 16, reinterpret_cast<void**>(&g_origDsWrite))) {
             mask |= PatchDsWrite;
@@ -1198,7 +1199,7 @@ uint32_t installAudioHooks(const uint8_t* imgBase, const uint8_t* textBase, size
 
     // 8. Hook Wasapi::Reset (14-byte clean prologue).
     if (uint8_t* addr = findPattern(
-            imgBase, textBase, textSize, 0x108a2b0,
+            imgBase, textBase, textSize, 0x1094360,
             "48 89 4c 24 08 55 57 48 81 ec f8 00 00 00 48 8d 6c 24 20 48 8d 0d ?? ?? ?? ?? e8 ?? ?? ?? ?? 48 8b 85 f0 00 00 00 48 8b 00 48 8b 8d f0 00 00 00 ff 90 b0 00 00 00 83 f8 02 75 ?? 48 8b 85 f0 00 00 00 48 05 68 01 00 00")) {
         if (installDetour(addr, reinterpret_cast<void*>(&hookWasapiReset), 14, reinterpret_cast<void**>(&g_origWasapiReset))) {
             mask |= PatchWasapiReset;
@@ -1207,7 +1208,7 @@ uint32_t installAudioHooks(const uint8_t* imgBase, const uint8_t* textBase, size
 
     // 9. Hook Wasapi::GetPosition (14-byte clean prologue).
     if (uint8_t* addr = findPattern(
-            imgBase, textBase, textSize, 0x1087190,
+            imgBase, textBase, textSize, 0x1091240,
             "48 89 4c 24 08 55 57 48 81 ec e8 00 00 00 48 8d 6c 24 20 48 8d 0d ?? ?? ?? ?? e8 ?? ?? ?? ?? 48 8b 85 e0 00 00 00 48 8b 00 48 8b 8d e0 00 00 00 ff 90 b0 00 00 00 83 f8 03 75 04 33 c0 eb 0e 48 8b 85 e0 00 00 00 48 8b 80 b8 01 00 00")) {
         if (installDetour(addr, reinterpret_cast<void*>(&hookWasapiGetPos), 14, reinterpret_cast<void**>(&g_origWasapiGetPos))) {
             mask |= PatchWasapiGetPos;
@@ -1225,7 +1226,7 @@ bool tryInstallInModule(HMODULE mod) {
     if (!getModuleTextSection(mod, textBase, textSize) || textSize < 4 * 1024 * 1024) return false;
 
     uint8_t* readFrameSite = findPattern(
-        imgBase, textBase, textSize, 0x1047d16,
+        imgBase, textBase, textSize, 0x1051dc6,
         "48 8b 85 ?? ?? 00 00 f2 0f 10 80 88 00 00 00 f2 0f 5e 05 ?? ?? ?? ?? f2 0f 11 85 ?? ?? 00 00 48 8b 85 ?? ?? 00 00 48 63 40 60");
     // Recognize the host even if an upgrade changes the audio engine.
     if (!readFrameSite && !(findIatEntry(mod, "apm_report_network_perf") &&

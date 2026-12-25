@@ -21,7 +21,7 @@ BetterNCM header and navigation, carousel sizing, cached playlist startup bounce
 
 ## Requirements
 
-- NetEase Cloud Music `3.1.45.205680` on Windows (64-bit), live-verified. The raster-thread override stays off on this version so NCM uses its own setting. Later client updates can disable individual fixes when matching code changes.
+- NetEase Cloud Music 3.1.46.205697 on Windows (64-bit), live-verified. Later client updates can disable individual fixes when matching code changes.
 - [BetterNCM 1.3.4](https://github.com/std-microblock/chromatic/releases/tag/1.3.4).
 - A 64-bit MinGW-w64 `g++` compiler (for example from [WinLibs](https://winlibs.com/)) to build the native module.
 
