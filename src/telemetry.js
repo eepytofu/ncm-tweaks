@@ -17,6 +17,7 @@
         "ir.mail.163.com"
     ]);
     var CLIENTLOG_HOST_RE = /^clientlog[^.]*\.music\.163\.com$/;
+    var NETEASE_HOST_RE = /(?:^|\.)(?:163\.com|126\.net|163yun\.com|netease\.com)$/;
     var SCRIPT_FILE_RE = /^(?:musicapm|desktopApmSdk|watchman|music-corona)[^/]*\.js$/i;
     var BEACON_PATH_RE = /(?:^|\/)(?:weapi|api)\/feedback\/(?:weblog|client\/log)(?:\/|$)|(?:^|\/)api\/clientlog\/(?:encrypt\/)?upload(?:\/|$)|(?:^|\/)bilog(?:\/|$)|(?:^|\/)api\/open\/event\/uploadEvents(?:\/|$)/i;
 
@@ -43,11 +44,17 @@
         }
     }
 
+    function isNetEaseOrigin(parsed) {
+        if (parsed.protocol === "orpheus:") return true;
+        return NETEASE_HOST_RE.test(parsed.hostname.toLowerCase());
+    }
+
     function isBlockedScriptUrl(raw) {
         var parsed = parseUrl(raw);
         if (!parsed) return false;
         var host = parsed.hostname.toLowerCase();
         if (SCRIPT_HOSTS.has(host)) return true;
+        if (!isNetEaseOrigin(parsed)) return false;
         return SCRIPT_FILE_RE.test(parsed.pathname.slice(parsed.pathname.lastIndexOf("/") + 1));
     }
 
@@ -56,6 +63,7 @@
         if (!parsed) return false;
         var host = parsed.hostname.toLowerCase();
         if (BEACON_HOSTS.has(host) || CLIENTLOG_HOST_RE.test(host)) return true;
+        if (!isNetEaseOrigin(parsed)) return false;
         return BEACON_PATH_RE.test(parsed.pathname || "");
     }
 

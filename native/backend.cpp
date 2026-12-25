@@ -62,12 +62,11 @@ enum PatchBit : uint32_t {
     PatchWinOcclusion   = 1u << 16,
     PatchPerfMonitor    = 1u << 17,
     PatchApmInit        = 1u << 18,
-    PatchSqlOpen        = 1u << 19,
-    PatchWebDbOpen      = 1u << 20,
-    PatchCssSourcemap   = 1u << 21,
-    PatchCmdLine        = 1u << 22,
-    PatchBiLogStorage   = 1u << 23,
-    PatchNativeLogLevel = 1u << 24,
+    PatchWebDbOpen      = 1u << 19,
+    PatchCssSourcemap   = 1u << 20,
+    PatchCmdLine        = 1u << 21,
+    PatchBiLogStorage   = 1u << 22,
+    PatchNativeLogLevel = 1u << 23,
 };
 
 constexpr uint32_t kStreamPatches = PatchReadFrameDiv | PatchDecodeLoopPts | PatchStreamSeek | PatchStreamCheck;
@@ -108,13 +107,14 @@ struct SharedState {
     volatile LONG p2pBlockedCount;
     volatile LONG perfMonBlockedCount;
     volatile LONG apmInitBlockedCount;
-    volatile LONG sqlWalCount;
     volatile LONG webDbWalCount;
+    volatile LONG webDbRevertCount;
     volatile LONG cssStrippedCount;
     volatile LONG cssSavedBytes;
     volatile LONG cmdLinePatched;
     volatile LONG biStorageBlockedCount;
     volatile LONG nativeLogMuted;
+    volatile LONG unsupportedVersion;
 };
 
 SharedState* g_shared = nullptr;
@@ -629,10 +629,9 @@ using CooperLoadSdkFn = int (*)(void* self);
 using P2PCheckCpuFn = bool (*)(void* self);
 using PerfMonInitFn = void (*)(void* self);
 using ApmWrapperInitFn = void (*)(void* self);
-using SqlOpenInternalFn = bool (*)(void* self, const void* path, int retry);
-using SqlExecTimeoutFn = bool (*)(void* self, const char* sql, int timeoutMs);
-using WebDbOpenFn = void (*)(void* self, const void* path);
-using SqliteExecFn = int (*)(void* db, const char* sql, void* cb, void* arg, char** errMsg);
+using WebDbOpenFn = void (*)(void* self, const char* path);
+using SqliteExecCallback = int (*)(void* arg, int cols, char** vals, char** names);
+using SqliteExecFn = int (*)(void* db, const char* sql, SqliteExecCallback cb, void* arg, char** errMsg);
 
 // MSVC x64 std::wstring and std::vector<uint8_t> layouts for the scheme resource loader.
 struct MsvcWString {
@@ -666,8 +665,6 @@ CooperLoadSdkFn g_origCooperLoadSdk = nullptr;
 P2PCheckCpuFn g_origP2PCheckCpu = nullptr;
 PerfMonInitFn g_origPerfMonInit = nullptr;
 ApmWrapperInitFn g_origApmWrapperInit = nullptr;
-SqlOpenInternalFn g_origSqlOpenInternal = nullptr;
-SqlExecTimeoutFn g_sqlExecTimeout = nullptr;
 WebDbOpenFn g_origWebDbOpen = nullptr;
 SqliteExecFn g_sqliteExec = nullptr;
 LoadResourceFn g_origLoadResource = nullptr;
@@ -680,10 +677,11 @@ std::atomic<int32_t> g_savedMinLogLevel{0};
 
 constexpr int32_t kNativeLogFatal = 3;
 
-constexpr char kWalPragmas[] =
-    "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA secure_delete=OFF; "
+constexpr char kWalEnablePragmas[] =
+    "PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; "
     "PRAGMA journal_size_limit=4194304; PRAGMA wal_autocheckpoint=200;";
-constexpr char kWalCheckpoint[] = "PRAGMA wal_checkpoint(TRUNCATE);";
+constexpr char kWalDisablePragmas[] =
+    "PRAGMA busy_timeout=5000; PRAGMA journal_mode=DELETE;";
 
 void syncNativeLogLevel() {
     if (!g_minLogLevelPtr) return;
@@ -801,24 +799,48 @@ void hookApmWrapperInit(void* self) {
     g_origApmWrapperInit(self);
 }
 
-bool hookSqlOpenInternal(void* self, const void* path, int retry) {
-    bool ok = g_origSqlOpenInternal(self, path, retry);
-    if (ok && self && isFeatureEnabled(OptimizeStorage) && g_sqlExecTimeout) {
-        if (g_sqlExecTimeout(self, kWalPragmas, 1000000)) {
-            InterlockedIncrement(&g_shared->sqlWalCount);
-            g_sqlExecTimeout(self, kWalCheckpoint, 100000);
-        }
+struct JournalModeCheck {
+    const char* want;
+    bool matched;
+};
+
+int journalModeCallback(void* arg, int cols, char** vals, char**) {
+    auto* check = static_cast<JournalModeCheck*>(arg);
+    if (check && cols > 0 && vals && vals[0] && _stricmp(vals[0], check->want) == 0) {
+        check->matched = true;
     }
-    return ok;
+    return 0;
 }
 
-void hookWebDbOpen(void* self, const void* path) {
+bool isWebDbPath(const char* path) {
+    if (!path) return false;
+    constexpr char kName[] = "webdb.dat";
+    constexpr size_t kNameLen = sizeof(kName) - 1;
+    const size_t len = strlen(path);
+    if (len < kNameLen) return false;
+    if (len > kNameLen) {
+        char sep = path[len - kNameLen - 1];
+        if (sep != '\\' && sep != '/') return false;
+    }
+    return _stricmp(path + len - kNameLen, kName) == 0;
+}
+
+void hookWebDbOpen(void* self, const char* path) {
     g_origWebDbOpen(self, path);
-    if (self && isFeatureEnabled(OptimizeStorage) && g_sqliteExec) {
-        void* db = *reinterpret_cast<void**>(static_cast<uint8_t*>(self) + 8);
-        if (db && g_sqliteExec(db, kWalPragmas, nullptr, nullptr, nullptr) == 0) {
+    if (!self || !g_sqliteExec || !isWebDbPath(path)) return;
+    void* db = *reinterpret_cast<void**>(static_cast<uint8_t*>(self) + 8);
+    if (!db) return;
+
+    if (isFeatureEnabled(OptimizeStorage)) {
+        JournalModeCheck check{"wal", false};
+        if (g_sqliteExec(db, kWalEnablePragmas, &journalModeCallback, &check, nullptr) == 0 && check.matched) {
             InterlockedIncrement(&g_shared->webDbWalCount);
-            g_sqliteExec(db, kWalCheckpoint, nullptr, nullptr, nullptr);
+        }
+    } else {
+        // Revert persistent WAL mode back to rollback journal when user disables the toggle.
+        JournalModeCheck check{"delete", false};
+        if (g_sqliteExec(db, kWalDisablePragmas, &journalModeCallback, &check, nullptr) == 0 && check.matched) {
+            InterlockedIncrement(&g_shared->webDbRevertCount);
         }
     }
 }
@@ -1077,8 +1099,7 @@ uint32_t installCleanupHooks(HMODULE mod, const uint8_t* imgBase, const uint8_t*
             imgBase, textBase, textSize, 0x8fd7d0,
             "48 89 5c 24 10 48 89 74 24 18 57 48 83 ec 30 "
             "48 8b 19 48 8b f2 48 8b f9 48 85 db 75")) {
-        g_sqlExecTimeout = reinterpret_cast<SqlExecTimeoutFn>(execAddr);
-        // Check the argument setup and callee before using the interior SQLite call.
+        // Check the argument setup and callee before using the interior sqlite3_exec call.
         constexpr uint8_t sqlCallSetup[] = {
             0x48, 0xc7, 0x44, 0x24, 0x20, 0x00, 0x00, 0x00, 0x00,
             0x45, 0x33, 0xc0, 0x48, 0x8b, 0xd6, 0xe8
@@ -1099,17 +1120,6 @@ uint32_t installCleanupHooks(HMODULE mod, const uint8_t* imgBase, const uint8_t*
                 if (memcmp(target, sqliteExecEntry, sizeof(sqliteExecEntry)) == 0) {
                     g_sqliteExec = reinterpret_cast<SqliteExecFn>(target);
                 }
-            }
-        }
-    }
-    if (g_sqlExecTimeout) {
-        if (uint8_t* addr = findPattern(
-                imgBase, textBase, textSize, 0x8fe8d0,
-                "48 89 5c 24 18 48 89 74 24 20 55 57 41 54 41 56 41 57 "
-                "48 8b ec 48 81 ec 80 00 00 00 48 8b 05 ?? ?? ?? ?? "
-                "48 33 c4 48 89 45 f8 45 33 e4 45 8b f0 4c 8b fa 48 8b f9 4c 39 21 0f 85")) {
-            if (installDetour(addr, reinterpret_cast<void*>(&hookSqlOpenInternal), 18, reinterpret_cast<void**>(&g_origSqlOpenInternal))) {
-                mask |= PatchSqlOpen;
             }
         }
     }
@@ -1386,9 +1396,9 @@ char* __cdecl apiControl(void** args) {
             "\"optimizePerf\":%s,\"optimizeStorage\":%s,"
             "\"biBlockedCount\":%ld,\"biUploadBlockedCount\":%ld,\"apmBlockedCount\":%ld,"
             "\"vipBlockedCount\":%ld,\"pushBlockedCount\":%ld,\"cooperBlockedCount\":%ld,\"p2pBlockedCount\":%ld,"
-            "\"perfMonBlockedCount\":%ld,\"apmInitBlockedCount\":%ld,\"sqlWalCount\":%ld,\"webDbWalCount\":%ld,"
+            "\"perfMonBlockedCount\":%ld,\"apmInitBlockedCount\":%ld,\"webDbWalCount\":%ld,\"webDbRevertCount\":%ld,"
             "\"cssStrippedCount\":%ld,\"cssSavedKB\":%ld,\"cmdLinePatched\":%ld,"
-            "\"biStorageBlockedCount\":%ld,\"nativeLogMuted\":%s}",
+            "\"biStorageBlockedCount\":%ld,\"nativeLogMuted\":%s,\"unsupportedVersion\":%s}",
             sharedValue(g_shared->mainReady) ? "true" : "false",
             (disabled & FixLyricTiming) ? "false" : "true",
             patches,
@@ -1413,13 +1423,14 @@ char* __cdecl apiControl(void** args) {
             sharedValue(g_shared->p2pBlockedCount),
             sharedValue(g_shared->perfMonBlockedCount),
             sharedValue(g_shared->apmInitBlockedCount),
-            sharedValue(g_shared->sqlWalCount),
             sharedValue(g_shared->webDbWalCount),
+            sharedValue(g_shared->webDbRevertCount),
             sharedValue(g_shared->cssStrippedCount),
             sharedValue(g_shared->cssSavedBytes) / 1024,
             sharedValue(g_shared->cmdLinePatched),
             sharedValue(g_shared->biStorageBlockedCount),
-            sharedValue(g_shared->nativeLogMuted) ? "true" : "false");
+            sharedValue(g_shared->nativeLogMuted) ? "true" : "false",
+            sharedValue(g_shared->unsupportedVersion) ? "true" : "false");
     } else {
         snprintf(g_retBuf, sizeof(g_retBuf), "{\"ok\":false}");
     }
@@ -1441,11 +1452,23 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID) {
     return TRUE;
 }
 
+bool isSupportedNcmVersion(const PluginAPI* api) {
+    if (!api || !api->ncmVersion) return false;
+    const uint16_t major = (*api->ncmVersion)[0];
+    const uint16_t minor = (*api->ncmVersion)[1];
+    const uint16_t patch = (*api->ncmVersion)[2];
+    return major == 3 && minor == 1 && (patch == 45 || patch == 46);
+}
+
 extern "C" __declspec(dllexport) int __cdecl BetterNCMPluginMain(PluginAPI* api) {
     if (!api) return -1;
     if (!initSharedState()) return -1;
 
     if (api->processType & ProcMain) {
+        if (!isSupportedNcmVersion(api)) {
+            InterlockedExchange(&g_shared->unsupportedVersion, 1);
+            return 0;
+        }
         // Keep the DLL pinned for process lifetime once host detours and IAT hooks point into it.
         HMODULE pinned = nullptr;
         GetModuleHandleExW(

@@ -96,7 +96,7 @@
         check(commands[commands.length - 1] === "set:0", "native defaults restored");
         check(window.__ncmTweaksBlockTelemetry && api.blockTelemetry, "startup/live telemetry parity");
 
-        const blocked = "https://example.invalid/api/feedback/weblog";
+        const blocked = "https://music.163.com/api/feedback/weblog";
         api.update({ blockTelemetry: false });
         check(!window.__ncmTweaksBlockTelemetry && !api.blockTelemetry, "telemetry off");
         api.update({ blockTelemetry: true });
@@ -135,15 +135,23 @@
         check(xhr.status === 200 && JSON.stringify(xhr.response) === "{}", "blocked JSON response");
         check((await fetch(blocked)).status === 200, "blocked fetch");
         check((await fetch("https://clientlogsf.music.163.com/x")).status === 200, "blocked clientlogsf host");
-        check((await fetch("https://example.invalid/api/feedback/client/log")).status === 200, "blocked client log path");
-        check((await fetch("https://example.invalid/api/clientlog/encrypt/upload")).status === 200, "blocked clientlog encrypt upload");
+        check((await fetch("https://interface.music.163.com/api/feedback/client/log")).status === 200, "blocked client log path");
+        check((await fetch("https://music.163.com/api/clientlog/encrypt/upload")).status === 200, "blocked clientlog encrypt upload");
+        let thirdPartyHit = false;
+        try { await fetch("https://example.invalid/api/feedback/weblog"); } catch (e) { thirdPartyHit = true; }
+        check(thirdPartyHit, "third-party domain not intercepted by beacon path rule");
         const script = document.createElement("script");
-        script.src = "https://example.invalid/musicapm.js";
+        script.src = "https://s3.music.126.net/musicapm.js";
         let loads = 0;
         script.onload = () => loads++;
         document.head.appendChild(script);
         await new Promise(resolve => setTimeout(resolve, 10));
-        check(!script.isConnected && loads === 1, "blocked script fires exactly one load");
+        check(!script.isConnected && loads === 1, "blocked NetEase script fires exactly one load");
+        const extScript = document.createElement("script");
+        extScript.src = "https://example.invalid/musicapm.js";
+        document.head.appendChild(extScript);
+        check(extScript.isConnected, "third-party script filename not blocked");
+        extScript.remove();
         result.textContent = "PASS " + checks;
     }
 
