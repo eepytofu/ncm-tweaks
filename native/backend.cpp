@@ -864,7 +864,7 @@ inline bool isCssCommentBoundary(const uint8_t* first, const uint8_t* hit) {
 // Strip massive inline base64 CSS sourcemaps in-place before the scheme handler hands the buffer to CEF.
 bool hookLoadResource(void* self, const MsvcWString* url, MsvcByteVector* outVec) {
     bool ok = g_origLoadResource(self, url, outVec);
-    if (!ok || !outVec || !isFeatureEnabled(OptimizePerf) || !isCssResourceUrl(url)) {
+    if (!ok || !outVec || !isCssResourceUrl(url)) {
         return ok;
     }
     uint8_t* first = outVec->first;

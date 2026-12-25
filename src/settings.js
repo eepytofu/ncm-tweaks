@@ -4,7 +4,7 @@
     var STORAGE_KEY = "ncm-tweaks:settings";
     var VERSION = "0.4.1";
 
-    var DEFAULT_LANG = (root.navigator && /^zh/i.test(root.navigator.language || "")) ? "zh" : "en";
+    var DEFAULT_LANG = (root.navigator && /^en/i.test(root.navigator.language || "")) ? "en" : "zh";
 
     var DEFAULTS = {
         lang: DEFAULT_LANG,
@@ -15,10 +15,10 @@
         blockTelemetry: true,
         blockPromoPopups: true,
         blockPushToasts: true,
-        disableBarBlur: true,
-        hideHomeBanners: true,
-        hidePetIcon: true,
-        cleanSidebar: true,
+        disableBarBlur: false,
+        hideHomeBanners: false,
+        hidePetIcon: false,
+        cleanSidebar: false,
         hideSidebarPodcasts: true,
         hideSidebarFollowing: true,
         hideSidebarRoam: false,

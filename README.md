@@ -17,7 +17,7 @@ A [BetterNCM 1.3.4](https://github.com/std-microblock/chromatic/releases/tag/1.3
 - Optionally removes Now Playing bar flicker, hides Home ad banners, hides the desktop pet button, and trims selected sidebar tabs and red dots.
 - Includes an EN / 中文 language toggle in the plugin settings panel.
 
-BetterNCM header and navigation, carousel sizing, cached playlist startup bounce, search timer cleanup, lyric update overhead, and wheel scroll lag fixes run automatically. Preferences, latency-sensitive lyric timing, P2P, storage, and performance tradeoffs can be toggled individually under BetterNCM -> NCM Tweaks.
+BetterNCM header and navigation, Home layout shift and carousel sizing, cached playlist startup bounce, marquee focus, boot CSS sourcemap stripping, search timer cleanup, lyric update overhead, and wheel scroll lag fixes run automatically. Preferences, latency-sensitive lyric timing, P2P, storage, and performance tradeoffs can be toggled individually under BetterNCM -> NCM Tweaks.
 
 ## Requirements
 

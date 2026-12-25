@@ -13,7 +13,7 @@
     const commands = [];
     const writes = [];
     Object.defineProperty(window, "localStorage", { value: {
-        getItem: () => '{"hidePetIcon":false,"blockP2P":"false","lang":"bad","unknown":1}',
+        getItem: () => '{"hidePetIcon":true,"blockP2P":"false","lang":"bad","unknown":1}',
         setItem: (key, value) => writes.push(JSON.parse(value))
     } });
     window.betterncm_native = { native_plugin: { call(name, [cmd]) {
@@ -41,11 +41,11 @@
     async function run() {
         const api = window.__ncmTweaks;
         const state = api.settings();
-        check(!state.hidePetIcon && state.blockP2P && !("unknown" in state), "saved values");
-        state.hidePetIcon = true;
+        check(state.hidePetIcon && state.blockP2P && !state.cleanSidebar && !("unknown" in state), "saved values");
+        state.hidePetIcon = false;
         api.update(null);
         api.update({ lang: "bad", hidePetIcon: 1, unknown: true });
-        check(!api.hidePetIcon && !writes.length && commands.join() === "set:0", "invalid and no-op patches");
+        check(api.hidePetIcon && !writes.length && commands.join() === "set:0", "invalid and no-op patches");
 
         const panel = getPanel();
         document.body.appendChild(panel);
@@ -58,11 +58,13 @@
         }
         const label = panel.querySelector(".nt-label").firstChild;
         const sidebar = panel.querySelector('[data-nt-key="cleanSidebar"]');
+        check(!api.hideFollowRedDot && !document.body.classList.contains("ncm-tweaks-hide-following"), "sidebar off by default");
+        check(panel.querySelector('[data-nt-key="hideSidebarRoam"]').disabled, "dependent switches disabled");
         sidebar.click();
-        check(!api.hideFollowRedDot && !document.body.classList.contains("ncm-tweaks-hide-following"), "sidebar off");
-        check(panel.querySelector('[data-nt-key="hideSidebarRoam"]').disabled, "dependent switches");
+        check(api.hideFollowRedDot && document.body.classList.contains("ncm-tweaks-hide-following"), "sidebar on");
+        check(!panel.querySelector('[data-nt-key="hideSidebarRoam"]').disabled, "dependent switches enabled");
         sidebar.click();
-        check(api.hideFollowRedDot && commands.length === 1, "no native writes for UI settings");
+        check(!api.hideFollowRedDot && commands.length === 1, "no native writes for UI settings");
         check(label === panel.querySelector(".nt-label").firstChild, "switches preserve label nodes");
         check(document.querySelectorAll("[data-nt-role=pet], [data-nt-bncm-wrap]").length === 2, "header wiring");
 
