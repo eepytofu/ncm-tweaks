@@ -27,6 +27,7 @@
         settings: settings.get,
         update: settings.update,
         onChange: settings.onChange,
+        nativeStatus: settings.nativeStatus,
         debug: function () {
             var native = settings.nativeStatus();
             var boot = root.__ncmTweaksBoot || {};

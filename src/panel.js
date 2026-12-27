@@ -37,6 +37,16 @@
     font-weight: 600;
     line-height: 24px;
 }
+.ncm-tweaks-config .nt-warn {
+    padding: 10px 14px;
+    border: 1px solid var(--nt-accent);
+    border-radius: 12px;
+    background: var(--nt-accent-soft);
+    color: var(--nt-ink);
+    font-size: 12.5px;
+    line-height: 18px;
+}
+.ncm-tweaks-config .nt-warn[hidden] { display: none; }
 .ncm-tweaks-config .nt-lang {
     display: inline-flex;
     padding: 2px;
@@ -345,6 +355,11 @@
         background: Highlight;
         color: HighlightText;
     }
+    .ncm-tweaks-config .nt-warn {
+        border-color: Highlight;
+        background: Canvas;
+        color: CanvasText;
+    }
     .ncm-tweaks-config .nt-thumb::before { display: none; }
     .ncm-tweaks-config input:focus-visible + .nt-track,
     .ncm-tweaks-config .nt-chip:focus-visible,
@@ -376,6 +391,7 @@
             hideSidebarFollowing: "Following",
             hideSidebarRoam: "Roam",
             hideSidebarRedDots: "Red dots",
+            unsupportedNotice: "This NetEase Cloud Music build is not supported yet. Native patches and hijacks are disabled automatically (UI tweaks still apply).",
             linkSource: "GitHub",
             linkIssues: "Report an issue"
         },
@@ -402,6 +418,7 @@
             hideSidebarFollowing: "关注",
             hideSidebarRoam: "漫游",
             hideSidebarRedDots: "红点",
+            unsupportedNotice: "当前网易云音乐版本尚未适配，原生补丁与劫持规则已自动停用（界面样式调整仍生效）。",
             linkSource: "GitHub",
             linkIssues: "问题反馈"
         }
@@ -557,6 +574,12 @@
             langGroup.appendChild(btn);
         });
 
+        var warnBanner = el.appendChild(make("div", "nt-warn"));
+        warnBanner.setAttribute("role", "status");
+        warnBanner.dataset.ntWarn = "unsupported";
+        var native = typeof api.nativeStatus === "function" ? api.nativeStatus() : null;
+        warnBanner.hidden = !(native && native.unsupportedVersion === true);
+
         var grid = el.appendChild(make("div", "nt-grid"));
         var headings = [];
         var rows = {};
@@ -624,6 +647,7 @@
                     branch.buttons[key].textContent = t[key];
                 });
             });
+            warnBanner.textContent = t.unsupportedNotice;
             sourceLink.textContent = t.linkSource;
             issuesLink.textContent = t.linkIssues;
         }

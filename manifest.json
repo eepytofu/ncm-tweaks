@@ -204,7 +204,7 @@
                     "type": "replace",
                     "id": "ncm-tweaks-search-interval-leak",
                     "from": "nt||$e.length||(it(),nt=setInterval(()=>{it()},tt)),()=>{it=d.a};it=d.a",
-                    "to": "nt||$e.length||(it(),nt=setInterval(()=>{it()},tt)),()=>{it=d.a;nt&&(clearInterval(nt),nt=null)};it=d.a;nt&&(clearInterval(nt),nt=null)"
+                    "to": "nt||($e.length||it(),nt=setInterval(()=>{it()},tt)),()=>{it=d.a;nt&&(clearInterval(nt),nt=null)};it=d.a;nt&&(clearInterval(nt),nt=null)"
                 },
                 {
                     "type": "replace",

@@ -126,6 +126,9 @@
     }
 
     // Tag header wrappers directly because CEF 91 lacks CSS :has().
+    // Pet entry renders EggFlashWrap_ before first visit, PetEntryIconWrap_/mini-pet-noundeline while generating, and mini-pet after.
+    var PET_SELECTOR = '[aria-label="mini-pet"],[aria-label="mini-pet-noundeline"],[class*="EggFlashWrap_"],[class*="PetEntryIconWrap_"]';
+
     function tagHeaderItems(bar) {
         if (!bar) return;
         var miniBar = bar.querySelector("[class^=MiniModeIconBar_]");
@@ -133,7 +136,7 @@
 
         for (var i = 0; i < miniBar.children.length; i++) {
             var child = miniBar.children[i];
-            var isPet = child.matches('[aria-label="mini-pet"]') || !!child.querySelector('[aria-label="mini-pet"]');
+            var isPet = child.matches(PET_SELECTOR) || !!child.querySelector(PET_SELECTOR);
             if (isPet) {
                 if (child.getAttribute("data-nt-role") !== "pet") child.setAttribute("data-nt-role", "pet");
             } else if (child.hasAttribute("data-nt-role")) {

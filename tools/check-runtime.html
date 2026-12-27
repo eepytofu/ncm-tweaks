@@ -6,6 +6,9 @@
 <div class="IconBar_test"><div class="MiniModeIconBar_test">
     <div><button title="BetterNCM"></button></div>
     <div><span aria-label="mini-pet"></span></div>
+    <div><span aria-label="mini-pet-noundeline"></span></div>
+    <div><span class="EggFlashWrap_test"><img></span></div>
+    <div><span class="PetEntryIconWrap_test"></span></div>
 </div></div>
 <section class="better-ncm-manager"></section>
 <script>
@@ -18,9 +21,10 @@
     } });
     const openedUrls = [];
     window.betterncm = { ncm: { openUrl: url => openedUrls.push(url) } };
+    let fakeUnsupported = false;
     window.betterncm_native = { native_plugin: { call(name, [cmd]) {
         if (name === "ncm_tweaks.control" && cmd.startsWith("set:")) commands.push(cmd);
-        return '{"ok":true}';
+        return JSON.stringify({ ok: true, unsupportedVersion: fakeUnsupported });
     } } };
     let getPanel;
     window.plugin = { onConfig: fn => { getPanel = fn; } };
@@ -68,7 +72,20 @@
         sidebar.click();
         check(!api.hideFollowRedDot && commands.length === 1, "no native writes for UI settings");
         check(label === panel.querySelector(".nt-label").firstChild, "switches preserve label nodes");
-        check(document.querySelectorAll("[data-nt-role=pet], [data-nt-bncm-wrap]").length === 2, "header wiring");
+        check(
+            document.querySelectorAll("[data-nt-bncm-wrap]").length === 1 &&
+            document.querySelectorAll("[data-nt-role=pet]").length === 4,
+            "header wiring covers BetterNCM and all pet variants"
+        );
+        check(panel.querySelector('[data-nt-warn="unsupported"]').hidden === true, "unsupported banner hidden on supported build");
+        fakeUnsupported = true;
+        const warnPanel = window.NcmTweaks.panel.build(api);
+        const warnEl = warnPanel.querySelector('[data-nt-warn="unsupported"]');
+        check(warnEl && !warnEl.hidden && warnEl.textContent.includes("not supported"), "unsupported banner shown in en");
+        warnPanel.querySelector('[data-nt-lang="zh"]').click();
+        check(warnEl.textContent.includes("尚未适配"), "unsupported banner switches to zh");
+        warnPanel.querySelector('[data-nt-lang="en"]').click();
+        fakeUnsupported = false;
         panel.querySelector('[data-nt-link="source"]').click();
         panel.querySelector('[data-nt-link="issues"]').click();
         check(

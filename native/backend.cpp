@@ -1181,30 +1181,50 @@ uint32_t installCleanupHooks(HMODULE mod, const uint8_t* imgBase, const uint8_t*
             mask |= PatchCssSourcemap;
         }
     }
-    // Pin OnBeforeCommandLineProcessing strictly to the verified build RVA since helper call offsets
-    // and CefCommandLine vtable slot +0x78 are build-specific.
-    {
-        int16_t cmdBytes[64];
-        size_t cmdLen = parsePattern(
+    // Locate OnBeforeCommandLineProcessing uniquely and verify the UTF-8 CefString ctor/dtor
+    // prologues plus CefCommandLine::AppendSwitchWithValue vtable slot +0x78 (3.1.45 & 3.1.46).
+    if (uint8_t* cand = findPattern(
+            imgBase, textBase, textSize, 0xd940a0,
             "4c 89 44 24 18 48 89 54 24 10 48 89 4c 24 08 55 57 b8 68 10 00 00 "
-            "e8 ?? ?? ?? ?? 48 2b e0 48 8d 6c 24 20 48 8d 7c 24 20 b9 f2 02 00 00",
-            cmdBytes, sizeof(cmdBytes) / sizeof(cmdBytes[0]));
-        const uint8_t* cand = imgBase + 0xd940a0;
-        if (cmdLen > 0 && cand >= textBase && cand + 0xB60 <= textBase + textSize &&
-            matchPatternAt(cand, cmdBytes, cmdLen) &&
+            "e8 ?? ?? ?? ?? 48 2b e0 48 8d 6c 24 20 48 8d 7c 24 20 b9 f2 02 00 00 "
+            "b8 cc cc cc cc f3 ab 48 8b 8c 24 88 10 00 00 48 8b 05 ?? ?? ?? ?? 48 33 c5 "
+            "48 89 85 38 10 00 00 c7 85 04 10 00 00 00 00 00 00 "
+            "48 8d 0d ?? ?? ?? ?? e8 ?? ?? ?? ?? 48 8b 85 60 10 00 00 0f b6 80 30 01 00 00 85 c0")) {
+        int16_t ctorSig[96];
+        int16_t dtorSig[48];
+        // Include the byte-width strlen loop (cmp byte ptr [rdx+r8], al) to distinguish the UTF-8
+        // CefString(const char*) overload from the UTF-16 CefString(const wchar_t*) overload.
+        size_t ctorLen = parsePattern(
+            "40 53 48 83 ec 50 48 8b 05 ?? ?? ?? ?? 48 33 c4 48 89 44 24 40 "
+            "48 8d 05 ?? ?? ?? ?? 48 8b d9 48 89 01 33 c0 48 89 41 08 88 41 10 48 85 d2 "
+            "0f 84 ?? ?? ?? ?? 0f 57 c0 48 89 44 24 30 0f 11 44 24 20 48 89 44 24 38 "
+            "49 c7 c0 ff ff ff ff 0f 1f 00 49 ff c0 42 38 04 02 75 f7",
+            ctorSig, sizeof(ctorSig) / sizeof(ctorSig[0]));
+        size_t dtorLen = parsePattern(
+            "40 53 48 83 ec 20 48 8d 05 ?? ?? ?? ?? 48 8b d9 48 89 01 "
+            "48 8b 49 08 48 85 c9 74 26 80 7b 10 00",
+            dtorSig, sizeof(dtorSig) / sizeof(dtorSig[0]));
+        const uint8_t* textEnd = textBase + textSize;
+        if (ctorLen > 0 && dtorLen > 0 && static_cast<size_t>(textEnd - cand) >= 0xB60 &&
             cand[0xB02] == 0xE8 && cand[0xB4E] == 0xFF && cand[0xB4F] == 0x50 &&
             cand[0xB50] == 0x78 && cand[0xB59] == 0xE8) {
             int32_t relCtor = 0, relDtor = 0;
             memcpy(&relCtor, cand + 0xB03, sizeof(relCtor));
             memcpy(&relDtor, cand + 0xB5A, sizeof(relDtor));
-            const uint8_t* ctor = cand + 0xB02 + 5 + relCtor;
-            const uint8_t* dtor = cand + 0xB59 + 5 + relDtor;
-            if (ctor == imgBase + 0x658f0 && dtor == imgBase + 0x65770) {
-                g_cefStrCtor = reinterpret_cast<CefStrCtorFn>(const_cast<uint8_t*>(ctor));
-                g_cefStrDtor = reinterpret_cast<CefStrDtorFn>(const_cast<uint8_t*>(dtor));
-                if (installDetour(const_cast<uint8_t*>(cand), reinterpret_cast<void*>(&hookOnBeforeCmdLine), 15,
-                                  reinterpret_cast<void**>(&g_origOnBeforeCmdLine))) {
-                    mask |= PatchCmdLine;
+            const intptr_t ctorOff = (cand + 0xB02 + 5 - textBase) + relCtor;
+            const intptr_t dtorOff = (cand + 0xB59 + 5 - textBase) + relDtor;
+            if (ctorOff >= 0 && static_cast<size_t>(ctorOff) <= textSize - ctorLen &&
+                dtorOff >= 0 && static_cast<size_t>(dtorOff) <= textSize - dtorLen) {
+                const uint8_t* ctor = textBase + ctorOff;
+                const uint8_t* dtor = textBase + dtorOff;
+                if (matchPatternAt(ctor, ctorSig, ctorLen) &&
+                    matchPatternAt(dtor, dtorSig, dtorLen)) {
+                    g_cefStrCtor = reinterpret_cast<CefStrCtorFn>(const_cast<uint8_t*>(ctor));
+                    g_cefStrDtor = reinterpret_cast<CefStrDtorFn>(const_cast<uint8_t*>(dtor));
+                    if (installDetour(cand, reinterpret_cast<void*>(&hookOnBeforeCmdLine), 15,
+                                      reinterpret_cast<void**>(&g_origOnBeforeCmdLine))) {
+                        mask |= PatchCmdLine;
+                    }
                 }
             }
         }
