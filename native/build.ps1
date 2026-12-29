@@ -17,9 +17,14 @@ if ($Gxx) {
     $gxxPath = $cmd.Source
 }
 
-& $gxxPath -std=c++20 -O2 -s -shared -Wall -Wextra `
+$target = (& $gxxPath -dumpmachine 2>&1 | Out-String).Trim()
+if ($LASTEXITCODE -ne 0 -or $target -notmatch '^x86_64-') {
+    throw "Expected 64-bit MinGW-w64 g++ (x86_64-*), got '$target'"
+}
+
+& $gxxPath -std=c++20 -O2 -s -shared -Wall -Wextra -fno-exceptions -fno-rtti `
     -static-libgcc -static-libstdc++ `
-    -o $out $src -lpsapi -ladvapi32
+    -o $out $src -ladvapi32 '-Wl,-Bstatic' -lpthread '-Wl,-Bdynamic'
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 $sizeKb = [Math]::Round((Get-Item $out).Length / 1KB, 1)
