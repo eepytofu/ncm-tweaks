@@ -10,7 +10,7 @@
     <div><span class="EggFlashWrap_test"><img></span></div>
     <div><span class="PetEntryIconWrap_test"></span></div>
 </div></div>
-<section class="better-ncm-manager"></section>
+<main class="right-container" style="color:red;display:none"></main><section class="better-ncm-manager"></section>
 <script>
     // Only the host boundary is simulated. The panel, observers and requests run in the browser.
     const commands = [];
@@ -28,7 +28,8 @@
     } } };
     let getPanel;
     window.plugin = { onConfig: fn => { getPanel = fn; } };
-    const market = { _getConfigElement: () => document.createElement("article") };
+    let marketMounts = 0;
+    const market = { _getConfigElement: () => { marketMounts++; return document.createElement("article"); } };
     window.loadedPlugins = { PluginMarket: { injects: [market] } };
 </script>
 <script src="../src/settings.js"></script>
@@ -69,6 +70,13 @@
         sidebar.click();
         check(api.hideFollowRedDot && document.body.classList.contains("ncm-tweaks-hide-following"), "sidebar on");
         check(!panel.querySelector('[data-nt-key="hideSidebarRoam"]').disabled, "dependent switches enabled");
+        // Keeping Following visible with Red dots enabled still suppresses Follow red-dot polling.
+        panel.querySelector('[data-nt-key="hideSidebarFollowing"]').click();
+        check(api.hideFollowRedDot, "hideFollowRedDot honors hideSidebarRedDots");
+        panel.querySelector('[data-nt-key="hideSidebarRedDots"]').click();
+        check(!api.hideFollowRedDot, "hideFollowRedDot off when both Following and Red dots are visible");
+        panel.querySelector('[data-nt-key="hideSidebarFollowing"]').click();
+        panel.querySelector('[data-nt-key="hideSidebarRedDots"]').click();
         sidebar.click();
         check(!api.hideFollowRedDot && commands.length === 1, "no native writes for UI settings");
         check(label === panel.querySelector(".nt-label").firstChild, "switches preserve label nodes");
@@ -85,6 +93,7 @@
         warnPanel.querySelector('[data-nt-lang="zh"]').click();
         check(warnEl.textContent.includes("尚未适配"), "unsupported banner switches to zh");
         warnPanel.querySelector('[data-nt-lang="en"]').click();
+        if (typeof warnPanel._ntDestroy === "function") warnPanel._ntDestroy();
         fakeUnsupported = false;
         panel.querySelector('[data-nt-link="source"]').click();
         panel.querySelector('[data-nt-link="issues"]').click();
@@ -95,13 +104,21 @@
         );
 
         const manager = document.querySelector(".better-ncm-manager");
+        const mainPane = manager.previousElementSibling;
         manager.appendChild(market._getConfigElement());
-        check(!!manager.querySelector("[data-nt-lazy-pm]"), "deferred market");
+        check(!!manager.querySelector("[data-nt-lazy-pm]") && marketMounts === 0, "deferred market");
         manager.classList.add("ncmm-show");
-        // The host may ask for the panel again before the observer runs.
-        const mounted = market._getConfigElement();
+        // Let the MutationObserver hydrate first, then verify repeated calls reuse the cached element.
         await Promise.resolve();
-        check(manager.firstChild === mounted && mounted.matches("article"), "market on first open");
+        const mounted = market._getConfigElement();
+        check(manager.firstChild === mounted && mounted.matches("article") && marketMounts === 1, "market hydrates once via observer");
+        // replaceState closes overlay and clears only display without wiping other inline styles.
+        history.replaceState(null, "", location.href);
+        check(!manager.classList.contains("ncmm-show") && mainPane.style.display === "" && mainPane.style.color === "red", "replaceState overlay close preserves style");
+        check(api.blockPushToasts === true, "blockPushToasts flag exposed");
+        api.update({ blockPushToasts: false });
+        check(api.blockPushToasts === false, "blockPushToasts flag updates live");
+        api.update({ blockPushToasts: true });
 
         const native = ["fixLyricTiming", "blockTelemetry", "blockPromoPopups", "blockPushToasts",
             "blockP2P", "optimizePerf", "optimizeStorage"];
@@ -149,7 +166,7 @@
         const done = new Promise(resolve => xhr.onloadend = resolve);
         xhr.send();
         await done;
-        check(xhr.status === 200 && JSON.stringify(xhr.response) === "{}", "blocked JSON response");
+        check(xhr.status === 200 && xhr.responseURL === blocked && JSON.stringify(xhr.response) === "{}", "blocked JSON response");
         check((await fetch(blocked)).status === 200, "blocked fetch");
         check((await fetch("https://clientlogsf.music.163.com/x")).status === 200, "blocked clientlogsf host");
         check((await fetch("https://interface.music.163.com/api/feedback/client/log")).status === 200, "blocked client log path");

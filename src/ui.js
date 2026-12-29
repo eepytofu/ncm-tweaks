@@ -18,10 +18,10 @@
         "body.ncm-tweaks-hide-podcasts #left_nav_audio,body.ncm-tweaks-hide-podcasts #left_nav_myAudio{display:none!important}",
         "body.ncm-tweaks-hide-following #left_nav_community{display:none!important}",
         "body.ncm-tweaks-hide-roam #left_nav_privateFm{display:none!important}",
-        "body.ncm-tweaks-hide-sidebar-dots [class^=LeftScrollContainer_] .cmd-badge-dot{display:none!important}",
-        "body.ncm-tweaks-no-bar-blur .vinyl-page-bar-wrapper,body.ncm-tweaks-no-bar-blur [class^=VinylPageBarWrapper_]{backdrop-filter:none;-webkit-backdrop-filter:none}",
+        "body.ncm-tweaks-hide-sidebar-dots [data-testid=\"tid_left_scroll_container\"] .cmd-badge-dot{display:none!important}",
+        "body.ncm-tweaks-no-bar-blur .vinyl-page-bar-wrapper,body.ncm-tweaks-no-bar-blur [class*=VinylPageBarWrapper_]{backdrop-filter:none;-webkit-backdrop-filter:none}",
         // Pause hidden Listen Together dots when not waiting so Chromium stops compositing at 60 FPS at idle.
-        "body.ncm-tweaks-opt-perf [class*=VinylCoverContainer_]:not(.a-waiting):not(.z-waiting) .mask-waiting .d1,body.ncm-tweaks-opt-perf [class*=VinylCoverContainer_]:not(.a-waiting):not(.z-waiting) .mask-waiting .d2,body.ncm-tweaks-opt-perf [class*=VinylCoverContainer_]:not(.a-waiting):not(.z-waiting) .mask-waiting .d3{animation-play-state:paused}",
+        "body.ncm-tweaks-opt-perf [class*=VinylCoverContainer_]:not(.a-waiting):not(.z-waiting) .mask-waiting .d1,body.ncm-tweaks-opt-perf [class*=VinylCoverContainer_]:not(.a-waiting):not(.z-waiting) .mask-waiting .d2,body.ncm-tweaks-opt-perf [class*=VinylCoverContainer_]:not(.a-waiting):not(.z-waiting) .mask-waiting .d3,body.ncm-tweaks-opt-perf [class*=TogetherHeadContainer_]:not(.a-waiting):not(.z-waiting) .mask-waiting .d1,body.ncm-tweaks-opt-perf [class*=TogetherHeadContainer_]:not(.a-waiting):not(.z-waiting) .mask-waiting .d2,body.ncm-tweaks-opt-perf [class*=TogetherHeadContainer_]:not(.a-waiting):not(.z-waiting) .mask-waiting .d3,body.ncm-tweaks-opt-perf [class*=Container_].together-head:not(.a-waiting):not(.z-waiting) .mask-waiting .d1,body.ncm-tweaks-opt-perf [class*=Container_].together-head:not(.a-waiting):not(.z-waiting) .mask-waiting .d2,body.ncm-tweaks-opt-perf [class*=Container_].together-head:not(.a-waiting):not(.z-waiting) .mask-waiting .d3{animation-play-state:paused}",
         // Drop heavy backdrop-filter readbacks on tiny tags, opaque-surface buttons outside Vinyl, and no-op brightness(1) at rest.
         "body.ncm-tweaks-opt-perf .cmd-tag,body.ncm-tweaks-opt-perf [class*=TagWrapper_],body.ncm-tweaks-opt-perf [class*=StyledPlaylistCardTag_] .free,body.ncm-tweaks-opt-perf [class*=DurationContainer_] .duration-count,body.ncm-tweaks-opt-perf [class*=tagTypeStyle_][class*=tagTypeStyle_],body.ncm-tweaks-opt-perf .main-content-glass-mask .cmd-button-surface-dark,body.ncm-tweaks-opt-perf .cmd-portal .cmd-button-surface-dark,body.ncm-tweaks-opt-perf #page_pc_mini_bar .cmd-button-surface-dark{backdrop-filter:none;-webkit-backdrop-filter:none}",
         "body.ncm-tweaks-opt-perf .cmd-button:not(:hover):not(:active){filter:none}",
@@ -30,7 +30,7 @@
         // Skip off-hover backdrop-filter layers on card overlays (opacity:0 at rest) and pause scrolling titles while paused.
         "body.ncm-tweaks-opt-perf [class^=HoverMask_],body.ncm-tweaks-opt-perf [class*=\" HoverMask_\"]{backdrop-filter:none;-webkit-backdrop-filter:none}",
         "body.ncm-tweaks-opt-perf [class*=CardWrapper_]:hover [class^=HoverMask_],body.ncm-tweaks-opt-perf [class*=CardWrapper_]:hover [class*=\" HoverMask_\"]{backdrop-filter:blur(15px);-webkit-backdrop-filter:blur(15px)}",
-        "body.ncm-tweaks-opt-perf:not(.ncm-tweaks-playing) [class*=MarqueeWrapper_] .marquee{animation-play-state:paused}"
+        "body.ncm-tweaks-opt-perf.ncm-tweaks-paused [class*=MarqueeWrapper_] .marquee{animation-play-state:paused}"
     ].join("\n");
 
     var observedBar = null;
@@ -47,7 +47,7 @@
         mgr.classList.remove("ncmm-show");
         var main = mgr.previousElementSibling;
         if (main && main.style && main.style.display === "none") {
-            main.removeAttribute("style");
+            main.style.removeProperty("display");
         }
     }
 
@@ -66,18 +66,22 @@
                 watchUntilBarMounts();
             }
         }
-        if (root.history && typeof root.history.pushState === "function") {
-            var origPush = root.history.pushState;
-            root.history.pushState = function () {
-                var res = origPush.apply(this, arguments);
-                onNavigate();
-                return res;
-            };
+        if (root.history) {
+            ["pushState", "replaceState"].forEach(function (method) {
+                if (typeof root.history[method] !== "function") return;
+                var orig = root.history[method];
+                root.history[method] = function () {
+                    var res = orig.apply(this, arguments);
+                    onNavigate();
+                    return res;
+                };
+            });
         }
         root.addEventListener("popstate", onNavigate);
         document.addEventListener("click", function (e) {
             var target = e.target;
-            if (target && target.closest && target.closest('[data-testid="tid_header_back_btn"],[data-testid="tid_header_forward_btn"]')) {
+            if (!target || !target.closest) return;
+            if (target.closest('[data-testid="tid_header_back_btn"],[data-testid="tid_left_scroll_container"]')) {
                 onNavigate();
             }
         }, true);
@@ -94,7 +98,8 @@
     function setPlaying(next) {
         isPlaying = !!next;
         if (document.body) {
-            document.body.classList.toggle("ncm-tweaks-playing", isPlaying);
+            // Fail open: only add ncm-tweaks-paused once Redux playback state is bound.
+            document.body.classList.toggle("ncm-tweaks-paused", playStoreBound && !isPlaying);
         }
     }
 
@@ -110,14 +115,14 @@
                 var store = fiber.memoizedProps && fiber.memoizedProps.store;
                 if (store && typeof store.getState === "function" && typeof store.subscribe === "function") {
                     // Redux playingState: 2 = Playing, 1 = Pause, 0 = Stop, -1 = End.
+                    playStoreBound = true;
                     var sync = function () {
                         var st = store.getState();
                         var next = !!(st && st.playing && st.playing.playingState === 2);
-                        if (next !== isPlaying) setPlaying(next);
+                        setPlaying(next);
                     };
                     sync();
                     store.subscribe(sync);
-                    playStoreBound = true;
                     return;
                 }
                 fiber = fiber.child;
@@ -169,6 +174,13 @@
     }
 
     function watchUntilBarMounts() {
+        if (observedBar && !observedBar.isConnected) {
+            if (barObserver) {
+                barObserver.disconnect();
+                barObserver = null;
+            }
+            observedBar = null;
+        }
         var bar = document.querySelector("[class^=IconBar_]");
         if (bar) {
             if (bootObs) {
@@ -192,7 +204,7 @@
         ensureStyle();
         if (document.body) {
             var sidebarOn = !!s.cleanSidebar;
-            document.body.classList.toggle("ncm-tweaks-playing", isPlaying);
+            document.body.classList.toggle("ncm-tweaks-paused", playStoreBound && !isPlaying);
             document.body.classList.toggle("ncm-tweaks-hide-pet", !!s.hidePetIcon);
             document.body.classList.toggle("ncm-tweaks-hide-home-banners", !!s.hideHomeBanners);
             document.body.classList.toggle("ncm-tweaks-hide-podcasts", sidebarOn && !!s.hideSidebarPodcasts);

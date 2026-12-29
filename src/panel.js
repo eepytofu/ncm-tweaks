@@ -380,7 +380,7 @@
             blockPromoPopups: ["Block promo popups", "Stops VIP popups, ad SDK, auto-cashier, and 360 promos; manual checkout works."],
             blockPushToasts: ["Block desktop push toasts", "Drops daily song, immersive, and feature toasts; keeps Listen Together."],
             disableBarBlur: ["Remove Now Playing bar flash", "Disables Now Playing bar blur to stop flicker."],
-            hideHomeBanners: ["Hide Home promo banners", "Hides Featured Events banners on Home (turning off reloads on revisit)."],
+            hideHomeBanners: ["Hide Home & Choice banners", "Hides promo banners on Home and Choice (turning off reloads on revisit)."],
             hidePetIcon: ["Hide Pet icon", "Hides the desktop pet button in the header (turning off needs restart)."],
             optimizePerf: ["Reduce CPU & idle wakeups", "Pauses idle animations, strips flat blurs, mutes debug logs, restores occlusion (partly on restart)."],
             optimizeStorage: ["Optimize cache & database", "Switches webdb.dat cache DB to WAL (synchronous=NORMAL) and caps request cache; disable and restart to revert."],
@@ -407,7 +407,7 @@
             blockPromoPopups: ["拦截推广弹窗", "屏蔽 VIP 弹窗、广告、自动续费页与 360 推广，不影响手动开通。"],
             blockPushToasts: ["拦截桌面推荐通知", "屏蔽日推、功能与活动推荐通知，保留「一起听」邀请。"],
             disableBarBlur: ["修复播放页底栏闪烁", "关闭播放页底部毛玻璃效果以消除画面闪烁。"],
-            hideHomeBanners: ["隐藏首页精选活动", "隐藏首页「精选活动」横幅（关闭后重新进入首页恢复）。"],
+            hideHomeBanners: ["隐藏首页与精选页横幅", "隐藏首页与精选页推广横幅（关闭后重新进入页面恢复）。"],
             hidePetIcon: ["隐藏宠物图标", "隐藏顶部宠物入口（关闭后需重启恢复）。"],
             optimizePerf: ["降低后台与渲染开销", "暂停不可见待机动画、关闭多余模糊、减少冗余日志并恢复窗口遮挡休眠（部分需重启）。"],
             optimizeStorage: ["优化缓存与数据库", "仅对 webdb.dat 缓存库启用 WAL（synchronous=NORMAL）并限制本地接口缓存；关闭后重启可恢复默认模式。"],
@@ -671,7 +671,7 @@
         }
 
         paint(api.settings());
-        api.onChange(paint);
+        el._ntDestroy = api.onChange(paint);
         return el;
     }
 
