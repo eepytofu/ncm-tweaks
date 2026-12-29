@@ -8,7 +8,7 @@ If a PR is unverified, huge, or hard to follow, I may close it without a full re
 
 ## Language
 
-Chinese and English are both fine in issues, PRs, and comments. I'm not a native Chinese speaker, so plain, direct wording helps a lot. You don't need to feed a short Chinese note into AI just to stretch it into a formal English essay.
+Chinese and English are both fine in issues, PRs, and comments. I'm not a native Chinese speaker, so plain, direct wording helps a lot. You don't need to feed a short Chinese note into AI just to stretch it into a formal English essay. Please keep code comments in English.
 
 ## Dev setup and layout
 
