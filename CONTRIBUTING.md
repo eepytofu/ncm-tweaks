@@ -37,7 +37,7 @@ cd C:\betterncm\plugins_dev\ncm-tweaks
 
 ## 验证
 
-只写「能编译」或「我这边正常」不够。提 PR 前请做完下面这几步，并把结果贴在 PR 里：
+只写「能编译」或「我这边正常」不够。提 PR 后 GitHub Actions 会自动检查 `manifest.json`、语法、`tools/check-runtime.html` 和 `backend.dll` 零警告编译，但真机验证仍需要你自己完成并把结果贴在 PR 里：
 
 1. 跑一遍 `python tools/check-upgrade.py --syntax`（需要 Python 3 和 Node.js），确认每条替换规则都在当前网易云安装包里唯一匹配，且没有语法报错。
 2. 用浏览器打开 `tools/check-runtime.html`，确认最后显示 `PASS`。

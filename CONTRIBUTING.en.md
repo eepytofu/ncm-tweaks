@@ -37,7 +37,7 @@ A few codebase rules:
 
 ## Verification
 
-"Compiles" or "works for me" isn't enough on its own. Before opening a PR:
+"Compiles" or "works for me" isn't enough on its own. GitHub Actions CI automatically checks `manifest.json`, syntax, `tools/check-runtime.html`, and a zero-warning `backend.dll` build on every PR, while live NCM verification is still up to you. Before opening a PR:
 
 1. Run `python tools/check-upgrade.py --syntax` (needs Python 3 and Node.js) against your installed NCM build and make sure every hijack matches uniquely with no syntax errors.
 2. Open `tools/check-runtime.html` in a browser and check that it ends in `PASS`.
