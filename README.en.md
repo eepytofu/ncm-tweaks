@@ -15,6 +15,8 @@ A BetterNCM plugin for NetEase Cloud Music 3.x on Windows for lyric sync, perfor
 - Disables the Xunlei P2P background proxy so audio streams directly instead of using your upload bandwidth.
 - Fixes BetterNCM header spacing, menu auto-close on navigation, Home layout shifts, and scroll lag; optional toggles remove Now Playing bar flicker and hide Home/Choice promo banners, the pet icon, or selected sidebar tabs and red dots.
 
+For a technical breakdown of the underlying NCM bugs and how each fix works, see [How it works](docs/how-it-works.en.md).
+
 ## Requirements
 
 - NetEase Cloud Music 3.1.46 on 64-bit Windows (tested on 3.1.46.205697; native patches and hijacks disable automatically on untested versions).
