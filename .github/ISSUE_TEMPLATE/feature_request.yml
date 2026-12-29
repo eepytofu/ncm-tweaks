@@ -1,0 +1,16 @@
+name: 功能建议 / Feature request
+description: 提出新功能或较大改动想法 / Propose a new feature or larger change
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 想解决什么问题 / Problem or use case
+      description: 不接受绕过会员、付费墙或 DRM 的需求 / Paywall or DRM bypasses are out of scope
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 建议方案（选填） / Proposed approach (optional)

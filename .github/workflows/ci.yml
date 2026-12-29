@@ -1,0 +1,178 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Validate JS, runtime checks & native build
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Check manifest, version sync, and syntax
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $m = Get-Content manifest.json -Raw | ConvertFrom-Json
+          if ([string]::IsNullOrWhiteSpace($m.version)) { throw "Missing version in manifest.json" }
+          if (-not (Test-Path $m.preview)) { throw "Missing preview image: $($m.preview)" }
+
+          $settingsSrc = Get-Content src/settings.js -Raw
+          if ($settingsSrc -notmatch 'var VERSION\s*=\s*"([^"]+)"') {
+            throw "Could not find VERSION in src/settings.js"
+          }
+          if ($Matches[1] -ne $m.version) {
+            throw "Version mismatch: manifest.json ($($m.version)) != src/settings.js ($($Matches[1]))"
+          }
+
+          foreach ($inj in $m.injects.Main) {
+            if (-not (Test-Path $inj.file)) { throw "Missing injected script: $($inj.file)" }
+            node --check $inj.file
+            if ($LASTEXITCODE -ne 0) { throw "Syntax check failed: $($inj.file)" }
+          }
+
+          $seenIds = [System.Collections.Generic.HashSet[string]]::new()
+          foreach ($range in $m.hijacks.PSObject.Properties) {
+            foreach ($res in $range.Value.PSObject.Properties) {
+              foreach ($rule in $res.Value) {
+                if ($rule.type -ne "replace") { throw "Unsupported hijack type: $($rule.id)" }
+                if ([string]::IsNullOrWhiteSpace($rule.id)) { throw "Empty hijack rule id in $($res.Name)" }
+                if (-not $seenIds.Add($rule.id)) { throw "Duplicate hijack rule id: $($rule.id)" }
+                if ([string]::IsNullOrEmpty($rule.from) -or [string]::IsNullOrEmpty($rule.to)) {
+                  throw "Empty from/to in hijack rule: $($rule.id)"
+                }
+              }
+            }
+          }
+
+          python -m py_compile tools/check-upgrade.py
+          if ($LASTEXITCODE -ne 0) { throw "Python syntax check failed: tools/check-upgrade.py" }
+          Write-Output "Manifest OK (version=$($m.version), $($seenIds.Count) hijack rules)"
+
+      - name: Run offline runtime checks (headless Edge)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          node -e @'
+          const fs = require("fs");
+          const os = require("os");
+          const path = require("path");
+          const { spawn, execFileSync } = require("child_process");
+
+          const candidates = [
+            "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+            "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe"
+          ];
+          const edge = candidates.find(p => fs.existsSync(p));
+          if (!edge) throw new Error("Microsoft Edge not found on runner");
+
+          const url = "file:///" + path.resolve("tools/check-runtime.html").replace(/\\/g, "/");
+          const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nt-edge-"));
+          const port = 19222 + Math.floor(Math.random() * 10000);
+          const proc = spawn(edge, [
+            "--headless=new",
+            "--disable-gpu",
+            "--no-sandbox",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-extensions",
+            `--remote-debugging-port=${port}`,
+            `--user-data-dir=${dir}`,
+            url
+          ], { stdio: "ignore" });
+
+          (async () => {
+            let ws = null;
+            try {
+              let wsUrl = null;
+              for (let i = 0; i < 80 && !wsUrl; i++) {
+                try {
+                  const list = await fetch(`http://127.0.0.1:${port}/json`).then(r => r.json());
+                  const page = list.find(t => t.type === "page" && t.url.includes("check-runtime.html"));
+                  if (page && page.webSocketDebuggerUrl) wsUrl = page.webSocketDebuggerUrl;
+                } catch {}
+                if (!wsUrl) await new Promise(r => setTimeout(r, 150));
+              }
+              if (!wsUrl) throw new Error("Timed out waiting for headless Edge CDP target");
+
+              ws = new WebSocket(wsUrl);
+              await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; });
+              let id = 0;
+              const call = (method, params = {}) => new Promise((res, rej) => {
+                const reqId = ++id;
+                const onMsg = (ev) => {
+                  const msg = JSON.parse(ev.data);
+                  if (msg.id !== reqId) return;
+                  ws.removeEventListener("message", onMsg);
+                  if (msg.error) rej(new Error(msg.error.message));
+                  else res(msg.result);
+                };
+                ws.addEventListener("message", onMsg);
+                ws.send(JSON.stringify({ id: reqId, method, params }));
+              });
+
+              let text = "Running...";
+              for (let i = 0; i < 80; i++) {
+                const r = await call("Runtime.evaluate", {
+                  expression: "document.getElementById('result')?.textContent || ''",
+                  returnByValue: true
+                });
+                text = r?.result?.value || "";
+                if (text && text !== "Running...") break;
+                await new Promise(r => setTimeout(r, 150));
+              }
+
+              console.log(`check-runtime.html: ${text}`);
+              if (!/^PASS \d+$/.test(text)) {
+                throw new Error(`Runtime checks failed: ${text}`);
+              }
+              try { await call("Browser.close"); } catch {}
+            } finally {
+              if (ws) try { ws.close(); } catch {}
+              try { execFileSync("taskkill", ["/PID", String(proc.pid), "/T", "/F"], { stdio: "ignore" }); } catch {}
+              await new Promise(r => setTimeout(r, 200));
+              try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+            }
+          })().catch(err => {
+            console.error(err);
+            process.exit(1);
+          });
+          '@
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build backend.dll (MinGW-w64 x64, zero warnings)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $gxx = "C:\msys64\mingw64\bin\g++.exe"
+          if (-not (Test-Path $gxx)) {
+            $gxx = (Get-Command g++ -ErrorAction SilentlyContinue)?.Source
+          }
+          if (-not (Test-Path $gxx)) { throw "MinGW-w64 g++ not found on runner" }
+          & $gxx --version
+          $out = & .\native\build.ps1 -Gxx $gxx 2>&1 | Out-String
+          Write-Output $out
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($out -match '(?i)\bwarning:') {
+            throw "Compiler warnings detected in native build"
+          }
+          $dll = Get-Item .\backend.dll
+          if ($dll.Length -lt 16384) { throw "Unexpected backend.dll size: $($dll.Length)" }
+          Write-Output "Built backend.dll ($($dll.Length) bytes)"
