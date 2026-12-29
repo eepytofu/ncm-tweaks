@@ -9,11 +9,11 @@ A BetterNCM plugin for NetEase Cloud Music 3.x on Windows for lyric sync, perfor
 ## What it does
 
 - Keeps lyrics in sync during playback, seeking, and app restarts.
-- Cuts idle CPU/GPU wakeups by pausing hidden animations, restoring window occlusion throttling, deferring Now Playing until first open, and muting debug logs.
-- Switches only the `webdb.dat` cache database to bounded SQLite WAL mode and caps local request cache growth.
+- Cuts idle CPU/GPU wakeups and startup overhead by pausing hidden animations, restoring window occlusion throttling, deferring Now Playing until first open, and muting routine logs.
+- Switches only `webdb.dat` to bounded SQLite WAL mode and caps local request cache growth.
 - Blocks trackers, usage logs, ad metrics, and performance reporting; stops VIP popups, automatic renewal prompts, 360 promos, and daily/feature push toasts (keeps Listen Together invites and manual VIP checkout).
 - Disables the Xunlei P2P background proxy so audio streams directly instead of using your upload bandwidth.
-- Fixes BetterNCM header spacing, menu auto-close on navigation, Home layout shifts, and scroll lag; optional toggles remove Now Playing bar flicker and hide Home/Choice promo banners, the pet icon, or selected sidebar tabs and red dots.
+- Fixes BetterNCM header spacing, menu auto-close on navigation, Home/Choice layout shifts, and scroll lag; optional toggles remove Now Playing bar flicker and hide Home/Choice promo banners, the pet icon, or selected sidebar tabs and red dots.
 
 For a technical breakdown of the underlying NCM bugs and how each fix works, see [How it works](docs/how-it-works.en.md).
 
@@ -24,15 +24,15 @@ For a technical breakdown of the underlying NCM bugs and how each fix works, see
 
 ## Notes
 
-- The native module (`backend.dll`) installs in-process audio, performance, and P2P hooks/patches, gated to NCM 3.1.46.
+- The native module (`backend.dll`) installs in-process audio, performance, database, telemetry/popup, and P2P hooks/patches, gated to NCM 3.1.46.
 - Native feature flags are stored in `HKCU\Software\NcmTweaks\disabledFeatures` (uninstalling the plugin does not remove this key).
-- "Optimize cache & database" (enabled by default) switches `webdb.dat` to SQLite WAL mode with `synchronous=NORMAL` (trading power-loss durability on cache writes). Disable the toggle and restart once before uninstalling to revert `webdb.dat` back to `DELETE` journal mode.
+- "Optimize cache & database" (enabled by default) switches `webdb.dat` to SQLite WAL mode with `synchronous=NORMAL` (a sudden power loss can roll back the most recently committed writes). Disable the toggle and restart once before uninstalling to revert `webdb.dat` back to `DELETE` journal mode.
 
 ## Install
 
 Download the `.plugin` file from [Releases](https://github.com/eepytofu/ncm-tweaks/releases), place it in your BetterNCM plugins folder (`C:\betterncm\plugins` by default), and restart NetEase Cloud Music.
 
-Layout, navigation, and scroll fixes apply automatically; everything else can be toggled under BetterNCM -> NCM Tweaks (options marked "on restart" apply on next launch).
+Layout, navigation, and scroll fixes apply automatically; everything else can be toggled under BetterNCM -> NCM Tweaks (options that note a restart take effect on next launch).
 
 ### Build from source
 
