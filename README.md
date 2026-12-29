@@ -48,6 +48,10 @@ cd C:\betterncm\plugins_dev\ncm-tweaks
 
 3. 重新启动网易云音乐。
 
+## 参与贡献
+
+欢迎提交 Issue 和 PR，详情见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+
 ## 许可
 
 [GPL-3.0](LICENSE)

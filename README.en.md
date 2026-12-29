@@ -48,6 +48,10 @@ If `g++` is not in `PATH`, pass `-Gxx "path\to\g++.exe"` or set `$env:GXX`.
 
 3. Launch NetEase Cloud Music.
 
+## Contributing
+
+Issues and pull requests are welcome. See [CONTRIBUTING.en.md](CONTRIBUTING.en.md) for setup and verification steps.
+
 ## License
 
 [GPL-3.0](LICENSE)
