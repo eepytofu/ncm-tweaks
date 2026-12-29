@@ -9,22 +9,36 @@ from pathlib import Path
 from zipfile import ZipFile
 
 
+JS_SCRIPT_TYPES = {"", "text/javascript", "application/javascript", "module"}
+
+
 class InlineScripts(HTMLParser):
     def __init__(self):
         super().__init__()
         self.in_script = False
+        self.chunks = []
         self.scripts = []
 
     def handle_starttag(self, tag, attrs):
-        self.in_script = tag == "script" and "src" not in dict(attrs)
+        if tag != "script":
+            return
+        attr_map = {k.lower(): (v or "") for k, v in attrs}
+        script_type = attr_map.get("type", "").split(";", 1)[0].strip().lower()
+        self.in_script = "src" not in attr_map and script_type in JS_SCRIPT_TYPES
+        if self.in_script:
+            self.chunks = []
 
     def handle_endtag(self, tag):
-        if tag == "script":
+        if tag == "script" and self.in_script:
             self.in_script = False
+            text = "".join(self.chunks)
+            if text.strip():
+                self.scripts.append(text)
+            self.chunks = []
 
     def handle_data(self, data):
         if self.in_script:
-            self.scripts.append(data)
+            self.chunks.append(data)
 
 
 def check_syntax(name, script):

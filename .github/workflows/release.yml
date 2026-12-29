@@ -22,14 +22,33 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+
       - name: Check manifest version and syntax
         id: meta
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           $m = Get-Content manifest.json -Raw | ConvertFrom-Json
           if ([string]::IsNullOrWhiteSpace($m.version)) { throw "Missing version in manifest.json" }
           if (-not (Test-Path $m.preview)) { throw "Missing preview image: $($m.preview)" }
+
+          $settingsSrc = Get-Content src/settings.js -Raw
+          if ($settingsSrc -notmatch 'var VERSION\s*=\s*"([^"]+)"') {
+            throw "Could not find VERSION in src/settings.js"
+          }
+          if ($Matches[1] -ne $m.version) {
+            throw "Version mismatch: manifest.json ($($m.version)) != src/settings.js ($($Matches[1]))"
+          }
+          if ($env:GITHUB_REF -like 'refs/tags/v*' -and $env:GITHUB_REF_NAME -ne "v$($m.version)") {
+            throw "Tag ($($env:GITHUB_REF_NAME)) does not match manifest.json version (v$($m.version))"
+          }
+
           foreach ($inj in $m.injects.Main) {
+            if (-not (Test-Path $inj.file)) { throw "Missing injected script: $($inj.file)" }
             node --check $inj.file
             if ($LASTEXITCODE -ne 0) { throw "Syntax check failed: $($inj.file)" }
           }
@@ -37,27 +56,154 @@ jobs:
           "slug=$($m.slug)" >> $env:GITHUB_OUTPUT
           "preview=$($m.preview)" >> $env:GITHUB_OUTPUT
 
-      - name: Build backend.dll (MinGW-w64 x64)
+      - name: Run offline runtime checks (headless Edge)
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
+          node -e @'
+          const fs = require("fs");
+          const os = require("os");
+          const path = require("path");
+          const { spawn, execFileSync } = require("child_process");
+
+          const candidates = [
+            "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+            "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe"
+          ];
+          const edge = candidates.find(p => fs.existsSync(p));
+          if (!edge) throw new Error("Microsoft Edge not found on runner");
+
+          const url = "file:///" + path.resolve("tools/check-runtime.html").replace(/\\/g, "/");
+          const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nt-edge-"));
+          const port = 19222 + Math.floor(Math.random() * 10000);
+          const proc = spawn(edge, [
+            "--headless=new",
+            "--disable-gpu",
+            "--no-sandbox",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-extensions",
+            `--remote-debugging-port=${port}`,
+            `--user-data-dir=${dir}`,
+            url
+          ], { stdio: "ignore" });
+
+          (async () => {
+            let ws = null;
+            try {
+              let wsUrl = null;
+              for (let i = 0; i < 80 && !wsUrl; i++) {
+                try {
+                  const list = await fetch(`http://127.0.0.1:${port}/json`).then(r => r.json());
+                  const page = list.find(t => t.type === "page" && t.url.includes("check-runtime.html"));
+                  if (page && page.webSocketDebuggerUrl) wsUrl = page.webSocketDebuggerUrl;
+                } catch {}
+                if (!wsUrl) await new Promise(r => setTimeout(r, 150));
+              }
+              if (!wsUrl) throw new Error("Timed out waiting for headless Edge CDP target");
+
+              ws = new WebSocket(wsUrl);
+              await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; });
+              let id = 0;
+              const call = (method, params = {}) => new Promise((res, rej) => {
+                const reqId = ++id;
+                const timer = setTimeout(() => {
+                  cleanup();
+                  rej(new Error(`CDP timeout on ${method}`));
+                }, 15000);
+                const cleanup = () => {
+                  clearTimeout(timer);
+                  ws.removeEventListener("message", onMsg);
+                  ws.removeEventListener("close", onFail);
+                  ws.removeEventListener("error", onFail);
+                };
+                const onFail = () => {
+                  cleanup();
+                  rej(new Error(`CDP socket closed during ${method}`));
+                };
+                const onMsg = (ev) => {
+                  const msg = JSON.parse(ev.data);
+                  if (msg.id !== reqId) return;
+                  cleanup();
+                  if (msg.error) rej(new Error(msg.error.message));
+                  else res(msg.result);
+                };
+                ws.addEventListener("message", onMsg);
+                ws.addEventListener("close", onFail);
+                ws.addEventListener("error", onFail);
+                ws.send(JSON.stringify({ id: reqId, method, params }));
+              });
+
+              let text = "Running...";
+              for (let i = 0; i < 80; i++) {
+                const r = await call("Runtime.evaluate", {
+                  expression: "document.getElementById('result')?.textContent || ''",
+                  returnByValue: true
+                });
+                text = r?.result?.value || "";
+                if (text && text !== "Running...") break;
+                await new Promise(r => setTimeout(r, 150));
+              }
+
+              console.log(`check-runtime.html: ${text}`);
+              if (!/^PASS \d+$/.test(text)) {
+                throw new Error(`Runtime checks failed: ${text}`);
+              }
+              try { await call("Browser.close"); } catch {}
+            } finally {
+              if (ws) try { ws.close(); } catch {}
+              try { execFileSync("taskkill", ["/PID", String(proc.pid), "/T", "/F"], { stdio: "ignore" }); } catch {}
+              await new Promise(r => setTimeout(r, 200));
+              try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+            }
+          })().catch(err => {
+            console.error(err);
+            process.exit(1);
+          });
+          '@
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build backend.dll (MinGW-w64 x64, zero warnings)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (Test-Path .\backend.dll) { Remove-Item .\backend.dll -Force }
           $gxx = "C:\msys64\mingw64\bin\g++.exe"
           if (-not (Test-Path $gxx)) {
             $gxx = (Get-Command g++ -ErrorAction SilentlyContinue)?.Source
           }
           if (-not (Test-Path $gxx)) { throw "MinGW-w64 g++ not found on runner" }
           & $gxx --version
-          .\native\build.ps1 -Gxx $gxx
+          $out = & .\native\build.ps1 -Gxx $gxx 2>&1 | Out-String
+          Write-Output $out
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($out -match '(?i)\bwarning:') {
+            throw "Compiler warnings detected in native build"
+          }
           $dll = Get-Item .\backend.dll
           if ($dll.Length -lt 16384) { throw "Unexpected backend.dll size: $($dll.Length)" }
+          $objdump = Join-Path (Split-Path -Parent $gxx) "objdump.exe"
+          if (Test-Path $objdump) {
+            $imports = (& $objdump -p .\backend.dll | Select-String 'DLL Name:') -join "`n"
+            if ($imports -match '(?i)lib(winpthread|gcc|stdc\+\+)') {
+              throw "Non-OS MinGW runtime DLL imported:`n$imports"
+            }
+          }
           Write-Output "Built backend.dll ($($dll.Length) bytes)"
 
       - name: Stage clean runtime bundle
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           $dist = Join-Path $PWD "dist"
           if (Test-Path $dist) { Remove-Item $dist -Recurse -Force }
           New-Item -ItemType Directory -Path (Join-Path $dist "src") | Out-Null
-          Copy-Item manifest.json, backend.dll, LICENSE, "${{ steps.meta.outputs.preview }}" -Destination $dist
+          Copy-Item manifest.json, backend.dll, LICENSE -Destination $dist
+          $previewRel = "${{ steps.meta.outputs.preview }}"
+          $previewDest = Join-Path $dist $previewRel
+          $previewDir = Split-Path -Parent $previewDest
+          if (-not (Test-Path $previewDir)) { New-Item -ItemType Directory -Path $previewDir -Force | Out-Null }
+          Copy-Item $previewRel -Destination $previewDest
           Copy-Item src\*.js -Destination (Join-Path $dist "src")
           Get-ChildItem $dist -Recurse | Select-Object FullName, Length
 
@@ -95,7 +241,8 @@ jobs:
           [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
           $tag = $env:GITHUB_REF_NAME
           git fetch origin "refs/tags/${tag}:refs/tags/${tag}" --force
-          $msg = (git tag -l --format="%(contents)" $tag | Out-String).Trim()
+          $objType = (git cat-file -t "refs/tags/${tag}" | Out-String).Trim()
+          $msg = if ($objType -eq "tag") { (git tag -l --format="%(contents)" $tag | Out-String).Trim() } else { "" }
           if ($msg -and $msg -ne $tag) {
             Set-Content -Path release-notes.md -Value $msg -Encoding utf8NoBOM
           } else {

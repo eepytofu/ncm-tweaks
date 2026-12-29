@@ -48,23 +48,25 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "Syntax check failed: $($inj.file)" }
           }
 
-          $seenIds = [System.Collections.Generic.HashSet[string]]::new()
+          $totalRules = 0
           foreach ($range in $m.hijacks.PSObject.Properties) {
+            $seenIds = [System.Collections.Generic.HashSet[string]]::new()
             foreach ($res in $range.Value.PSObject.Properties) {
               foreach ($rule in $res.Value) {
                 if ($rule.type -ne "replace") { throw "Unsupported hijack type: $($rule.id)" }
                 if ([string]::IsNullOrWhiteSpace($rule.id)) { throw "Empty hijack rule id in $($res.Name)" }
-                if (-not $seenIds.Add($rule.id)) { throw "Duplicate hijack rule id: $($rule.id)" }
+                if (-not $seenIds.Add($rule.id)) { throw "Duplicate hijack rule id in $($range.Name): $($rule.id)" }
                 if ([string]::IsNullOrEmpty($rule.from) -or [string]::IsNullOrEmpty($rule.to)) {
                   throw "Empty from/to in hijack rule: $($rule.id)"
                 }
+                $totalRules++
               }
             }
           }
 
           python -m py_compile tools/check-upgrade.py
           if ($LASTEXITCODE -ne 0) { throw "Python syntax check failed: tools/check-upgrade.py" }
-          Write-Output "Manifest OK (version=$($m.version), $($seenIds.Count) hijack rules)"
+          Write-Output "Manifest OK (version=$($m.version), $totalRules hijack rules)"
 
       - name: Run offline runtime checks (headless Edge)
         shell: pwsh
@@ -117,14 +119,30 @@ jobs:
               let id = 0;
               const call = (method, params = {}) => new Promise((res, rej) => {
                 const reqId = ++id;
+                const timer = setTimeout(() => {
+                  cleanup();
+                  rej(new Error(`CDP timeout on ${method}`));
+                }, 15000);
+                const cleanup = () => {
+                  clearTimeout(timer);
+                  ws.removeEventListener("message", onMsg);
+                  ws.removeEventListener("close", onFail);
+                  ws.removeEventListener("error", onFail);
+                };
+                const onFail = () => {
+                  cleanup();
+                  rej(new Error(`CDP socket closed during ${method}`));
+                };
                 const onMsg = (ev) => {
                   const msg = JSON.parse(ev.data);
                   if (msg.id !== reqId) return;
-                  ws.removeEventListener("message", onMsg);
+                  cleanup();
                   if (msg.error) rej(new Error(msg.error.message));
                   else res(msg.result);
                 };
                 ws.addEventListener("message", onMsg);
+                ws.addEventListener("close", onFail);
+                ws.addEventListener("error", onFail);
                 ws.send(JSON.stringify({ id: reqId, method, params }));
               });
 
@@ -175,4 +193,11 @@ jobs:
           }
           $dll = Get-Item .\backend.dll
           if ($dll.Length -lt 16384) { throw "Unexpected backend.dll size: $($dll.Length)" }
+          $objdump = Join-Path (Split-Path -Parent $gxx) "objdump.exe"
+          if (Test-Path $objdump) {
+            $imports = (& $objdump -p .\backend.dll | Select-String 'DLL Name:') -join "`n"
+            if ($imports -match '(?i)lib(winpthread|gcc|stdc\+\+)') {
+              throw "Non-OS MinGW runtime DLL imported:`n$imports"
+            }
+          }
           Write-Output "Built backend.dll ($($dll.Length) bytes)"
