@@ -106,6 +106,12 @@
                 },
                 {
                     "type": "replace",
+                    "id": "ncm-tweaks-perf-report-ipc",
+                    "from": "syncInfo2PerfReport(e){return c(this,void 0,void 0,(function*(){const t=(...e)=>c(this,void 0,void 0,(function*(){return yield(e=>c(this,void 0,void 0,(function*(){try{return yield Nt.call(\"app.perfReport\",e),!0}catch(am){return!1}})))(...e)}));return yield t(e)}))}",
+                    "to": "syncInfo2PerfReport(e){if((window.__ncmTweaks||window.__ncmTweaksEarly||{}).blockTelemetry){window.__ncmTweaksInc&&window.__ncmTweaksInc('_statisBlocked');return Promise.resolve(!0)}return c(this,void 0,void 0,(function*(){const t=(...e)=>c(this,void 0,void 0,(function*(){return yield(e=>c(this,void 0,void 0,(function*(){try{return yield Nt.call(\"app.perfReport\",e),!0}catch(am){return!1}})))(...e)}));return yield t(e)}))}"
+                },
+                {
+                    "type": "replace",
                     "id": "ncm-tweaks-api-ad-data",
                     "from": "Hi=Object(r.a)(\"/api/ad/monitor/impress\"),Fi=Object(r.a)(\"/api/ad/monitor/click\"),zi=Object(r.a)(\"/api/ad/get\"),Ui=e=>Object(r.a)({url:\"/api/ad/sdk/data\",method:\"POST\",cacheStrategy:g})(e,{shouldUseRawJsonBody:!0})",
                     "to": "Hi=(...e)=>(window.__ncmTweaksSkipApi&&window.__ncmTweaksSkipApi(\"blockTelemetry\",{code:200}))||Object(r.a)(\"/api/ad/monitor/impress\")(...e),Fi=(...e)=>(window.__ncmTweaksSkipApi&&window.__ncmTweaksSkipApi(\"blockTelemetry\",{code:200}))||Object(r.a)(\"/api/ad/monitor/click\")(...e),zi=(...e)=>(window.__ncmTweaksSkipApi&&window.__ncmTweaksSkipApi(\"blockPromoPopups\",{code:200,ads:null}))||Object(r.a)(\"/api/ad/get\")(...e),Ui=e=>(window.__ncmTweaksSkipApi&&window.__ncmTweaksSkipApi(\"blockPromoPopups\",{code:200,data:null}))||Object(r.a)({url:\"/api/ad/sdk/data\",method:\"POST\",cacheStrategy:g})(e,{shouldUseRawJsonBody:!0})"
@@ -163,6 +169,24 @@
                     "id": "ncm-tweaks-api-device-upload",
                     "from": "Y=e=>Object(r.a)(\"/api/deviceinfo/center/upload\")({deviceName:e})",
                     "to": "Y=e=>(window.__ncmTweaksSkipApi&&window.__ncmTweaksSkipApi(\"blockTelemetry\",{code:200}))||Object(r.a)(\"/api/deviceinfo/center/upload\")({deviceName:e})"
+                },
+                {
+                    "type": "replace",
+                    "id": "ncm-tweaks-api-moyi-retrieve",
+                    "from": "ga=e=>{let{uid:t,platform:n}=e;return Object(r.a)({url:\"/api/moyi/retrieve/offline/instructions/get\",format:e=>{var t,n,i;return{operationId:null===e||void 0===e||null===(t=e.data[0])||void 0===t?void 0:t.operationId,instruction:null===e||void 0===e||null===(n=e.data[0])||void 0===n?void 0:n.instruction,platform:null===e||void 0===e||null===(i=e.data[0])||void 0===i?void 0:i.platform}},cacheStrategy:g})({productName:\"music\",userId:t,platform:n})},Oa=e=>{let{result:t,operationId:n,resource:i}=e;return Object(r.a)({url:\"/api/moyi/retrieve/instruction/callback\",cacheStrategy:g})({result:t,operationId:n,resource:i})},Ca=e=>{let{content:t,resource:n}=e;return Object(r.a)({url:\"/api/moyi/retrieve/data/report\",cacheStrategy:g})({content:t,resource:n})}",
+                    "to": "ga=e=>{let{uid:t,platform:n}=e;return(window.__ncmTweaksSkipApi&&window.__ncmTweaksSkipApi(\"blockTelemetry\",{}))||Object(r.a)({url:\"/api/moyi/retrieve/offline/instructions/get\",format:e=>{var t,n,i;return{operationId:null===e||void 0===e||null===(t=e.data[0])||void 0===t?void 0:t.operationId,instruction:null===e||void 0===e||null===(n=e.data[0])||void 0===n?void 0:n.instruction,platform:null===e||void 0===e||null===(i=e.data[0])||void 0===i?void 0:i.platform}},cacheStrategy:g})({productName:\"music\",userId:t,platform:n})},Oa=e=>{let{result:t,operationId:n,resource:i}=e;return(window.__ncmTweaksSkipApi&&window.__ncmTweaksSkipApi(\"blockTelemetry\",{code:200}))||Object(r.a)({url:\"/api/moyi/retrieve/instruction/callback\",cacheStrategy:g})({result:t,operationId:n,resource:i})},Ca=e=>{let{content:t,resource:n}=e;return(window.__ncmTweaksSkipApi&&window.__ncmTweaksSkipApi(\"blockTelemetry\",{code:200}))||Object(r.a)({url:\"/api/moyi/retrieve/data/report\",cacheStrategy:g})({content:t,resource:n})}"
+                },
+                {
+                    "type": "replace",
+                    "id": "ncm-tweaks-api-position-feedback",
+                    "from": "tl=e=>Object(r.a)({url:\"/api/link/position/show/feedback\",format:e=>200===e.code?e.data:null,cacheStrategy:g})({positionCode:\"PC_HOMEPAGE_TOP_TOAST\",feedbackType:\"clickDetail\",feedbackInfo:{planId:e}})",
+                    "to": "tl=e=>(window.__ncmTweaksSkipApi&&window.__ncmTweaksSkipApi(\"blockTelemetry\",null))||Object(r.a)({url:\"/api/link/position/show/feedback\",format:e=>200===e.code?e.data:null,cacheStrategy:g})({positionCode:\"PC_HOMEPAGE_TOP_TOAST\",feedbackType:\"clickDetail\",feedbackInfo:{planId:e}})"
+                },
+                {
+                    "type": "replace",
+                    "id": "ncm-tweaks-api-cashier-popup",
+                    "from": "on=Object(r.a)(\"/api/delivery/cashier/pc/popup\")",
+                    "to": "on=(...e)=>(window.__ncmTweaksSkipApi&&window.__ncmTweaksSkipApi(\"blockPromoPopups\",{code:200,data:null}))||Object(r.a)(\"/api/delivery/cashier/pc/popup\")(...e)"
                 },
                 {
                     "type": "replace",
