@@ -312,6 +312,32 @@
         api.update({ optimizePerf: true });
         vinylArea.remove();
         virtCard.remove();
+        // Home/Choice TrackCardWrapper shrinks .cover-img to 50px while inline img stays 64px; verify img fits cleanly and hover mask matches 6px.
+        const coverStyle = document.createElement("style");
+        coverStyle.textContent = [
+            ".TrackCardWrapper_taxxon4.TrackCardWrapper_taxxon4.TrackCardWrapper_taxxon4 .cover .cover-img{width:64px;border-radius:8px;overflow:hidden}",
+            ".new-home-style .TrackCardWrapper_taxxon4.TrackCardWrapper_taxxon4.TrackCardWrapper_taxxon4 .cover .cover-img{width:50px!important;height:50px!important;border-radius:6px}",
+            ".TrackCardWrapper_taxxon4.TrackCardWrapper_taxxon4.TrackCardWrapper_taxxon4 .cover .cover-mask{border-radius:8px}"
+        ].join("\n");
+        document.head.appendChild(coverStyle);
+        const homeCoverHost = document.createElement("div");
+        homeCoverHost.className = "new-home-style";
+        homeCoverHost.innerHTML = '<div class="TrackCardWrapper_taxxon4"><div class="tapable"><div class="card"><div class="cover"><div class="cover-img"><img style="width:64px;height:64px"></div><div class="cover-mask"></div></div></div></div></div><div class="StyledCard_scurnox"><img class="img" style="width:56px;height:62.5px"></div>';
+        const plainCoverHost = document.createElement("div");
+        plainCoverHost.innerHTML = '<div class="TrackCardWrapper_taxxon4"><div class="tapable"><div class="card"><div class="cover"><div class="cover-img"><img style="width:64px;height:64px"></div><div class="cover-mask"></div></div></div></div></div>';
+        document.body.appendChild(homeCoverHost);
+        document.body.appendChild(plainCoverHost);
+        const homeImg = homeCoverHost.querySelector(".cover-img > img");
+        const homeMask = homeCoverHost.querySelector(".cover-mask");
+        const bookImg = homeCoverHost.querySelector(".StyledCard_scurnox .img");
+        const plainImg = plainCoverHost.querySelector(".cover-img > img");
+        check(homeImg.getBoundingClientRect().width === 50 && homeImg.getBoundingClientRect().height === 50, "Home TrackCardWrapper cover img fits 50px wrapper instead of clipping at 64px");
+        check(getComputedStyle(homeMask).borderRadius === "6px", "Home TrackCardWrapper cover-mask matches 6px cover radius");
+        check(getComputedStyle(bookImg).objectFit === "cover", "Home StyledCard audiobook cover uses object-fit:cover");
+        check(plainImg.getBoundingClientRect().width === 64 && plainImg.getBoundingClientRect().height === 64, "non-Home TrackCardWrapper cover img stays 64px");
+        homeCoverHost.remove();
+        plainCoverHost.remove();
+        coverStyle.remove();
         let yidunFetchAllowed = false;
         try { await fetch("https://ac.dun.163.com/v2/config/js"); } catch (e) { yidunFetchAllowed = true; }
         check(yidunFetchAllowed, "Yidun Watchman config fetch not blocked");

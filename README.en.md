@@ -11,7 +11,7 @@ A BetterNCM plugin for NetEase Cloud Music 3.x on Windows for lyric sync, perfor
 - Switches only `webdb.dat` to bounded SQLite WAL mode and caps local request cache growth.
 - Blocks trackers, usage logs, ad metrics, performance reporting, and remote log pulls, and strips tracking parameters from shared links; stops VIP popups, automatic renewal prompts, 360 promos, and daily/feature push toasts (keeps Listen Together invites and manual VIP checkout).
 - Disables the Xunlei P2P background proxy so audio streams directly instead of using your upload bandwidth.
-- Fixes BetterNCM header spacing, menu auto-close on navigation, Home/Choice layout shifts, track-switch style thrashing, and blocking wheel scroll; optional toggles remove Now Playing bar flicker and hide Home/Choice promo banners, the pet icon, or selected sidebar tabs and red dots.
+- Fixes BetterNCM header spacing, menu auto-close on navigation, Home/Choice cover clipping and layout shifts, track-switch style thrashing, and blocking wheel scroll; optional toggles remove Now Playing bar flicker and hide Home/Choice promo banners, the pet icon, or selected sidebar tabs and red dots.
 
 For a technical breakdown of the underlying NCM bugs and how each fix works, see [How it works](docs/how-it-works.en.md).
 

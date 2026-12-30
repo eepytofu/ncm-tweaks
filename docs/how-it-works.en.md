@@ -190,13 +190,14 @@ NCM bundles a Xunlei P2P streaming SDK that turns desktop clients into backgroun
 - BetterNCM only listens to `hashchange`, whereas NCM 3.x navigates with React Router's `createMemoryHistory` and History API (`pushState`, `replaceState`, `popstate`). Clicking back, using mouse/keyboard back shortcuts, or switching sidebar tabs leaves the BetterNCM settings overlay stuck over the page. [src/ui.js](../src/ui.js) subscribes directly to NCM's router `history.listen(...)` (plus History API and back/sidebar click hooks) to close the overlay and restore the main view.
 - BetterNCM injects its settings button into NCM's top-right icon bar with an `!important` 5 px gap that cramps the icons and shifts badges. Because CEF 91 predates CSS `:has()`, `src/ui.js` attaches a narrow `MutationObserver` scoped to `IconBar_` (so playback and lyric updates never wake it) to tag the BetterNCM wrapper, then CSS restores clean spacing and adds a subtle divider before the window controls.
 
-### Home and Choice layout jumps
+### Home and Choice cover clipping and layout jumps
 
-Opening or scrolling Home and Choice jumps for three separate reasons:
+Home and Choice have four separate visual quirks:
 
-1. The featured recommendations block mounts as `null` while loading instead of rendering placeholders (and the daily card omits its `loading` prop). NCM Tweaks keeps the block mounted with 6 skeleton cards while loading and forwards `loading`.
-2. The three-row track carousel's skeleton rows are shorter than the 84 px loaded cards, so CSS pins their row height to 84 px.
-3. Across 8 view chunks, carousel width logic reads `document.querySelector(".right-container").offsetWidth`, which can grab a hidden `.remove-scroll` container and compute the wrong card count. The patches exclude `.remove-scroll` and fall back to the outer `RightContainer_` width minus padding.
+1. Under `.new-home-style`, the three-row song card shrinks its outer `.cover-img` wrapper to 50 px with `overflow: hidden` while leaving the inner `<img>` inline at 64 px, slicing 14 px off the right and bottom of every track cover (and leaving the hover `.cover-mask` at an 8 px radius instead of 6 px). Audiobook cards in the same layout resize 64x80 art to 56x62.5 without `object-fit: cover`. `src/ui.js` sizes the inner `<img>` to fill `.cover-img`, aligns the hover mask radius to 6 px, and adds `object-fit: cover` to the audiobook cover.
+2. The featured recommendations block mounts as `null` while loading instead of rendering placeholders (and the daily card omits its `loading` prop). NCM Tweaks keeps the block mounted with 6 skeleton cards while loading and forwards `loading`.
+3. The three-row track carousel's skeleton rows are shorter than the 84 px loaded cards, so CSS pins their row height to 84 px.
+4. Across 8 view chunks, carousel width logic reads `document.querySelector(".right-container").offsetWidth`, which can grab a hidden `.remove-scroll` container and compute the wrong card count. The patches exclude `.remove-scroll` and fall back to the outer `RightContainer_` width minus padding.
 
 ### Lyric `style.cssText` growth and leaked search timer
 

@@ -190,13 +190,14 @@ PRAGMA wal_autocheckpoint=200;
 - BetterNCM 只监听了 `hashchange`，而网易云 3.x 改用了 React Router 的 `createMemoryHistory` 与 History API（`pushState`、`replaceState`、`popstate`），导致点击返回、触发鼠标/快捷键后退或切换侧边栏时 BetterNCM 设置浮层仍盖在页面上。[src/ui.js](../src/ui.js) 直接订阅客户端路由的 `history.listen(...)`（并辅以 History API 与返回/侧边栏点击监听），自动关闭浮层并恢复主内容区。
 - BetterNCM 注入按钮时附带了带 `!important` 的 5 px 间距规则，把右上角图标挤成一团并顶偏红点角标。由于 CEF 91 尚不支持 CSS `:has()`，`src/ui.js` 在顶栏 `IconBar_` 上挂了一个范围极窄的 `MutationObserver`（播放和切词不会触发它）给 BetterNCM 容器打标记，再用 CSS 恢复正常间距并在窗口控制按钮前补回分隔线。
 
-### 首页与精选页布局跳动
+### 首页与精选页封面裁切与布局跳动
 
-打开或滚动首页和精选页时画面会跳动，原因有三个：
+打开或滚动首页和精选页时存在几处视觉问题：
 
-1. 精选推荐区块在数据返回前直接渲染为 `null`，日推卡片也漏传了 `loading` 属性。补丁在加载期保持区块挂载并显示 6 张骨架卡片，同时透传 `loading` 状态。
-2. 三行歌曲轮播的骨架行高小于加载后 84 px 的卡片高度，CSS 将骨架行高固定为 84 px 以消除回流抖动。
-3. 8 个视图 chunk 里的轮播宽度逻辑直接读取 `document.querySelector(".right-container").offsetWidth`，容易取到带 `.remove-scroll` 的隐藏容器导致算错每页卡片数。补丁排除了 `.remove-scroll` 容器，并回退到外层 `RightContainer_` 宽度减去内边距。
+1. 新版首页样式（`.new-home-style`）把三行歌曲卡片的外层 `.cover-img` 缩到了 50 px 且开启 `overflow: hidden`，却漏掉了内层带 64 px 行内尺寸的 `<img>`，导致每张歌曲封面右、下边缘各被裁掉 14 px（悬停播放遮罩的圆角也仍停留在 8 px）；有声书卡片同样将 64x80 的封面强行压进 56x62.5 而未设置 `object-fit: cover`。`src/ui.js` 让内层 `<img>` 按容器等比铺满并对齐 6 px 遮罩圆角，同时为有声书卡片补上 `object-fit: cover`。
+2. 精选推荐区块在数据返回前直接渲染为 `null`，日推卡片也漏传了 `loading` 属性。补丁在加载期保持区块挂载并显示 6 张骨架卡片，同时透传 `loading` 状态。
+3. 三行歌曲轮播的骨架行高小于加载后 84 px 的卡片高度，CSS 将骨架行高固定为 84 px 以消除回流抖动。
+4. 8 个视图 chunk 里的轮播宽度逻辑直接读取 `document.querySelector(".right-container").offsetWidth`，容易取到带 `.remove-scroll` 的隐藏容器导致算错每页卡片数。补丁排除了 `.remove-scroll` 容器，并回退到外层 `RightContainer_` 宽度减去内边距。
 
 ### 歌词 `style.cssText` 无限拼接与搜索定时器泄漏
 
