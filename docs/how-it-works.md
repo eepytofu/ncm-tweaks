@@ -194,10 +194,17 @@ PRAGMA wal_autocheckpoint=200;
 
 打开或滚动首页和精选页时存在几处视觉问题：
 
-1. 新版首页样式（`.new-home-style`）把三行歌曲卡片的外层 `.cover-img` 缩到了 50 px 且开启 `overflow: hidden`，却漏掉了内层带 64 px 行内尺寸的 `<img>`，导致每张歌曲封面右、下边缘各被裁掉 14 px（悬停播放遮罩的圆角也仍停留在 8 px）；有声书卡片同样将 64x80 的封面强行压进 56x62.5 而未设置 `object-fit: cover`。`src/ui.js` 让内层 `<img>` 按容器等比铺满并对齐 6 px 遮罩圆角，同时为有声书卡片补上 `object-fit: cover`。
+1. 新版首页样式（`.new-home-style`）把三行歌曲卡片的外层 `.cover-img` 缩到了 50 px 且开启 `overflow: hidden`，却漏掉了内层带 64 px 行内尺寸的 `<img>`，导致每张歌曲封面右、下边缘各被裁掉 14 px（悬停播放遮罩的圆角也仍停留在 8 px）；同样式下的播客卡片（`VoiceCardWrapper`）把卡片缩到了 72 px / 6 px 圆角，却把 `.tapable` 悬停容器和遮罩留在 84 px / 8 px；有声书卡片则将 64x80 的封面强行压进 56x62.5 而未设置 `object-fit: cover`。`src/ui.js` 补齐了这几处尺寸、圆角与 `object-fit: cover`。
 2. 精选推荐区块在数据返回前直接渲染为 `null`，日推卡片也漏传了 `loading` 属性。补丁在加载期保持区块挂载并显示 6 张骨架卡片，同时透传 `loading` 状态。
 3. 三行歌曲轮播的骨架行高小于加载后 84 px 的卡片高度，CSS 将骨架行高固定为 84 px 以消除回流抖动。
 4. 8 个视图 chunk 里的轮播宽度逻辑直接读取 `document.querySelector(".right-container").offsetWidth`，容易取到带 `.remove-scroll` 的隐藏容器导致算错每页卡片数。补丁排除了 `.remove-scroll` 容器，并回退到外层 `RightContainer_` 宽度减去内边距。
+
+### 打开播放页歌词二次重载、评论分页与过期链接卡顿
+
+1. `async:lyric` 模型的 `fetchLyric` 虽然写了 `if (t === j) return` 防止重复拉取同一首歌，但结尾只对本地音乐执行了 `U && (j = E)`，在线曲目从未记录 `j`。鼠标移到迷你栏封面触发的预拉取结束后，`j` 仍然是空串；400 ms 后动画完成触发 `opened` 再次调用 `fetchLyric` 时，就会再次把 `isLoading` 置为 `true`（卸载整棵歌词树并闪出加载圆圈）再重拉一次。补丁在在线拉取开始时记录 `j = t`（确认无歌词的 200 响应同样记录，网络失败则保持清空以保留手动重试），并在拉取完成时校验当前曲目 ID，丢弃快速切歌后晚到的旧歌词响应。
+2. 无翻译或不可滚动歌曲的提示栏包装组件（`LyricContribuleTipContainer`）在展开动画期间返回 `React.Fragment`，动画结束后切换成外层 `<div>`。根元素类型变化会导致 React 卸载并重建整个歌词列表（`ul.lyric`）。补丁改为始终使用稳定的外层 `<div>`，仅按需切换类名和提示条子节点，避免重挂载。
+3. 播放页评论区的触底加载 `IntersectionObserver` 缺少请求中状态锁与 `.catch()`，在底部反复滚动会用相同 `offset` 重复拉取并插入重复评论，请求失败后底部加载动画也会永久卡住；切歌时的首屏拉取也未校验旧 `threadId`，慢响应可能覆盖新歌评论。补丁补齐了并发锁、失败复位与失效请求丢弃。
+4. 原生播放器在音频链接过期或 403 时会通过 `subScribeRequestRefreshSongUrl` 向前端请求新地址并阻塞等待最多 3 秒，但前端的 `catch` 分支只打了日志却未调用 `setRefreshSongUrlResult`（接口返回空对象时解构也会直接掉进该分支）。补丁在失败或空响应时立即回传空结果，避免白等超时。
 
 ### 歌词 `style.cssText` 无限拼接与搜索定时器泄漏
 

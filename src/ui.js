@@ -30,9 +30,11 @@
         // Match 3-row track carousel skeleton height to TrackCardWrapper (84px) so Home and Choice don't jump on scroll.
         "body [class*=trackListItemCls_]{grid-auto-rows:84px;align-items:center}",
         // Fix NCM's .new-home-style TrackCardWrapper shrinking .cover-img to 50px while leaving the inner img inline at 64px,
-        // align its hover mask radius with the 6px cover, and keep resized audiobook card covers from squashing.
+        // align hover mask radii and VoiceCardWrapper tapable height, and keep resized audiobook covers from squashing.
         "body .new-home-style [class*=TrackCardWrapper_] .tapable .card .cover .cover-img>img{width:100%!important;height:100%!important;object-fit:cover}",
         "body .new-home-style [class*=TrackCardWrapper_][class*=TrackCardWrapper_][class*=TrackCardWrapper_] .tapable .card .cover .cover-mask{border-radius:6px}",
+        "body .new-home-style [class*=VoiceCardWrapper_][class*=VoiceCardWrapper_][class*=VoiceCardWrapper_] .tapable{height:72px}",
+        "body .new-home-style [class*=VoiceCardWrapper_][class*=VoiceCardWrapper_][class*=VoiceCardWrapper_] .cover .cover-mask{border-radius:6px}",
         "body .new-home-style [class*=StyledCard_] .img{object-fit:cover}",
         // Skip off-hover backdrop-filter layers on card overlays (opacity:0 at rest) and pause scrolling titles while paused.
         "body.ncm-tweaks-opt-perf [class^=HoverMask_],body.ncm-tweaks-opt-perf [class*=\" HoverMask_\"]{backdrop-filter:none;-webkit-backdrop-filter:none}",
