@@ -3,7 +3,7 @@
     "manifest_version": 1,
     "name": "NCM Tweaks",
     "slug": "ncm-tweaks",
-    "version": "0.4.4",
+    "version": "0.4.5",
     "author": "eepytofu",
     "author_link": "https://github.com/eepytofu",
     "description": "含原生进程补丁：修复歌词延迟、降低开销、优化数据库(WAL)、拦截遥测推广与 P2P",
