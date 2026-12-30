@@ -103,7 +103,7 @@ while (frame_pts < seek_target / 1000.0) { // 120.0 -> 0.12，循环立刻退出
 
 ### 启动体积与延迟挂载
 
-- 网易云在生产环境的 4 份 `/pub/styles/` 样式表里直接打包进了巨大的 base64 `/*# sourceMappingURL=data:... */` 注释，3.1.46 中合计超过 3 MB。`backend.dll` 挂钩内部资源加载器，仅针对客户端自身的 `/pub/styles/*.css`，在交给 CEF 解析前原地剥离这些注释。
+- 网易云在生产环境的 `/pub/styles/` 样式表里直接打包进了巨大的 base64 `/*# sourceMappingURL=data:... */` 注释：3.1.46 中启动时加载的 4 份样式表就超过 3 MB，全部 122 份打包样式表合计超过 14 MB。`backend.dll` 挂钩内部资源加载器，仅针对客户端自身的 `/pub/styles/*.css`，在交给 CEF 解析前原地剥离这些注释。
 - 客户端启动时会立刻挂载完整的播放页（黑胶页）DOM，哪怕你根本没打开它；BetterNCM 也会在插件管理浮层关闭时抢先渲染 PluginMarket 并拉取网络数据。[manifest.json](../manifest.json) 中的两处补丁将黑胶页主体推迟到首次打开时再挂载，[src/main.js](../src/main.js) 则包装了 PluginMarket 的 `_getConfigElement`，先返回轻量占位节点，直到真正打开 BetterNCM 管理面板再渲染真实内容。
 
 ### React 与日志开销
@@ -111,7 +111,11 @@ while (frame_pts < seek_target / 1000.0) { // 120.0 -> 0.12，循环立刻退出
 - 客户端的 `Typography` 组件即使在原生 CSS 截断（单行 `text-overflow: ellipsis` 或多行 `-webkit-line-clamp`）即可胜任时（无需复制、展开、自定义 `expandText` 或后缀的普通末尾省略号），仍会在挂载时创建一个从未调用过 `observe()` 的 `ResizeObserver`，并在挂载与文本更新时触发多余的 `setState` / `forceUpdate` 重渲染。挂载与更新补丁在 `canUseCSSEllipsis()` 为真时直接跳过创建观察器与这些冗余重渲染，`getDerivedStateFromProps` 补丁内联了同样判断，让 `isTruncated` 初始即为 `false`，无需依赖 `getEllipsisState()` 事后重置。
 - 每条歌曲行都订阅了播放状态流，每次播放状态或曲目切换都会安排 `setTimeout` 加 `requestIdleCallback`，即使该行自身的当前曲目或播放状态完全没变。NCM Tweaks 过滤掉未变化的状态，并取消被覆盖的旧定时器与空闲回调。
 - 一起听模块先把所有播放进度事件送进 50 ms `throttleTime`，之后才检查当前有没有加入一起听房间。在 `throttleTime` 之前先判断房间状态后，单人听歌时只做一次轻量检查，不会再反复启停节流计时器。
-- 开启性能优化后，前端 `app.log` IPC 调用直接短路返回；原生侧 `backend.dll` 将 Chromium 的 `g_min_log_level` 提高到 `LOG_FATAL`（3）并拦截修改入口，阻止常规 `INFO`、`WARNING`、`ERROR` 日志不断刷盘写入 `cloudmusic.elog`。
+- 推荐、精选与黑胶专区包在 `react-activation` 的 `KeepAlive` 里，离开页面时会遍历全树并把所有存在溢出尺寸的元素记入滚动位置列表（即使滚动偏移全是 0），切回时再逐个回写 `scrollLeft` / `scrollTop`，在 React 提交阶段强行触发整页重算与布局。补丁将滚动记录收窄到真正滚过（`scrollLeft` 或 `scrollTop` 非 0）的容器；同时 [src/ui.js](../src/ui.js) 用 `IntersectionObserver` 为推荐与专区子页（轮播容器 ref 位于外层列表节点上的多分区页）中位于视口外超过 400 px 的分区设置 `content-visibility: hidden` 和实测高度，保持可见分区不加任何容器裁剪（不裁切轮播左右箭头与第三方主题阴影），切回缓存页时不再对屏外分区重做样式与布局。
+- 歌单虚拟列表默认多渲染 10 行屏外缓冲区（`overscanRowCount: 10`，默认窗口高度下约 23 行高开销曲目 DOM），且每行都会在未悬停时预先挂载 4 个隐藏的操作按钮（下载、收藏、评论、更多）及其大段内联 SVG（默认 `display: none`）。滚动过程中，`XVirtualizedList` 会在渲染函数里同步读取滚动容器的 `offsetWidth`，`react-virtualized` 的 `Grid` 会在挂载和每次纵向滚动更新时于 `scrollLeft` 为 0 的情况下读取 `_scrollingContainer.scrollLeft`，`AutoSizer` 与 `WindowScroller` 则依赖旧式 `.resize-triggers` 滚动探测元素做连续读写回流。补丁将默认缓冲区收紧到 3 行、把曲目行悬停按钮推迟到悬停/聚焦/右键时再挂载、复用 `WindowScroller` 缓存的宽度、跳过 `Grid` 挂载与更新中为 0 且未变化的滚动读取，并将 `.resize-triggers` 替换为原生 `ResizeObserver`（忽略 `display: none` 引起的 0 尺寸回调，避免缓存页里的虚拟列表被误卸载）。
+- 隐藏状态的弹窗、图片预览、下拉框（`Select`）与气泡提示（`Tooltip`/`Popover`）会在挂载或更新时同步触发 `getScrollbarWidth()`、`getBoundingClientRect()` 与 `getComputedStyle()` 测量；音效页视频卡片在已有 `IntersectionObserver` 的情况下仍额外挂载了 `window` 捕获阶段 `scroll` 监听并在每次滚动时同步调用 `getBoundingClientRect()`；播放页评论区会一次性挂载数十张未虚拟化的 `CommentCardWrapper` 卡片。补丁将隐藏弹窗、下拉框与气泡提示的测量推迟到打开前，将音效页卡片冗余的滚动/缩放监听替换为视口 `IntersectionObserver`；[src/ui.js](../src/ui.js) 也仅为播放页内未虚拟化的 `CommentCardWrapper` 启用 `content-visibility: auto`，保留使用 `CellMeasurer` 的独立评论页不受影响。
+- 底部播放栏音量条在浮层关闭时仍常驻非 passive 的 `document` `wheel` 监听，迫使整个客户端每次滚轮都等待主线程。补丁将其改为仅在音量浮层打开时挂载。
+- 开启性能优化后，前端 `app.log` IPC 调用直接短路返回、跳过每 60 秒轮询上报堆内存的 `crashCollect` 定时器；原生侧 `backend.dll` 将 Chromium 的 `g_min_log_level` 提高到 `LOG_FATAL`（3）并拦截修改入口，阻止常规 `INFO`、`WARNING`、`ERROR` 日志不断刷盘写入 `cloudmusic.elog`。
 
 ---
 
@@ -153,12 +157,12 @@ PRAGMA wal_autocheckpoint=200;
 
 ### 遥测拦截
 
-- 前端层（[manifest.json](../manifest.json)、[src/telemetry.js](../src/telemetry.js)）在 `app.html` `<head>` 阶段抢先拦截脚本插入，阻止网易系追踪脚本（`musicapm`、`desktopApmSdk`、`music-corona`）加载并派发合成的 `load` 事件防止调用方卡住。对已知遥测域名（如 `apm.music.163.com`、`clientlog*.music.163.com` 等）与埋点路径，`fetch` 和 `XMLHttpRequest` 返回伪造的 200 `{}` 响应，`navigator.sendBeacon` 直接返回 `true`。前端补丁同时跳过 Dawn、`intervalLogStack` 和 wAPM 启动 chunk，并短路 `app.statis`、`app.sendStatis`、`app.statisV2` IPC 以及广告曝光/点击监控、桌面活动上报和设备名上传。
+- 前端层（[manifest.json](../manifest.json)、[src/telemetry.js](../src/telemetry.js)）在 `app.html` `<head>` 阶段抢先拦截脚本插入，阻止网易系追踪脚本（`musicapm`、`desktopApmSdk`、`music-corona`）加载并派发合成的 `load` 事件防止调用方卡住。对已知遥测域名（如 `apm.music.163.com`、`clientlog*.music.163.com` 等）与埋点路径，`fetch` 和 `XMLHttpRequest` 返回伪造的 200 `{}` 响应，`navigator.sendBeacon` 直接返回 `true`。前端补丁同时跳过 Dawn、`intervalLogStack` 和 wAPM 启动 chunk，短路 `app.statis`、`app.sendStatis`、`app.statisV2` 与 `app.perfReport` IPC 以及广告曝光/点击监控、桌面活动上报、设备名上传、Moyi 远程静默捞日志接口与首页顶部提示点击回传，并在分享链接构造处去除复制链接、微信二维码、QQ、QQ 空间与微博链接中的 `&uct2=`、`&userid=` 和 `&from=` 追踪参数。
 - 原生层（[native/backend.cpp](../native/backend.cpp)）由 `backend.dll` 在入队前丢弃网易原生分析（BI）日志批次，短路旧版 `Log\Upload\bilog.zip.*` 存储初始化，让 BI 上传回调直接返回成功（`0`）以便抛弃历史积压批次而不是无限重试；同时跳过原生性能监控器和原生 APM 封装初始化（避免其打开独立 SQLite 库），并通过 IAT 钩子拦下内置网络 APM 库的性能上报与触发接口。
 
 ### 推广弹窗与桌面推荐通知
 
-- 推广弹窗方面，前端补丁拦截自动弹出的 VIP 收银台（`iosCashierPopWindow`）、广告触发的赠会员弹窗（`exposureCode`）及自动续费弹窗，并对广告 SDK 与弹窗接口（首页全局弹窗、非会员听歌数弹窗）返回空数据。原生钩子丢弃 VIP 推销系统提示（类型 1），并让 360 合作推广 SDK 加载器直接返回 `-1`（走客户端自身的缺 DLL 分支，根本不加载合作 SDK）。
+- 推广弹窗方面，前端补丁拦截自动弹出的 VIP 收银台（`iosCashierPopWindow`）、广告触发的赠会员弹窗（`exposureCode`）及自动续费弹窗，并对广告 SDK 与弹窗接口（首页全局弹窗、收银台弹窗、非会员听歌数弹窗）返回空数据。原生钩子丢弃 VIP 推销系统提示（类型 1），并让 360 合作推广 SDK 加载器直接返回 `-1`（走客户端自身的缺 DLL 分支，根本不加载合作 SDK）。
 - 桌面推荐通知方面，前端补丁接管每 30 分钟运行一次的推荐推送定时器（支持实时开关），原生系统提示钩子丢弃每日推荐（类型 2）、功能推广（类型 3）与沉浸式推送（类型 4）。
 
 ### 刻意保留不拦截的部分
@@ -183,7 +187,7 @@ PRAGMA wal_autocheckpoint=200;
 
 ### BetterNCM 面板卡住与顶栏图标拥挤
 
-- BetterNCM 只监听了 `hashchange`，而网易云 3.x 改用了 History API（`pushState`、`replaceState`、`popstate`），导致点击返回或切换侧边栏时 BetterNCM 设置浮层仍盖在页面上。[src/ui.js](../src/ui.js) 挂钩了 History 路由变化，并监听返回按钮与侧边栏点击，自动关闭浮层并恢复主内容区。
+- BetterNCM 只监听了 `hashchange`，而网易云 3.x 改用了 React Router 的 `createMemoryHistory` 与 History API（`pushState`、`replaceState`、`popstate`），导致点击返回、触发鼠标/快捷键后退或切换侧边栏时 BetterNCM 设置浮层仍盖在页面上。[src/ui.js](../src/ui.js) 直接订阅客户端路由的 `history.listen(...)`（并辅以 History API 与返回/侧边栏点击监听），自动关闭浮层并恢复主内容区。
 - BetterNCM 注入按钮时附带了带 `!important` 的 5 px 间距规则，把右上角图标挤成一团并顶偏红点角标。由于 CEF 91 尚不支持 CSS `:has()`，`src/ui.js` 在顶栏 `IconBar_` 上挂了一个范围极窄的 `MutationObserver`（播放和切词不会触发它）给 BetterNCM 容器打标记，再用 CSS 恢复正常间距并在窗口控制按钮前补回分隔线。
 
 ### 首页与精选页布局跳动
@@ -209,7 +213,9 @@ el.style.setProperty("--bottom", bottom + "px");
 
 另外，搜索框轮播占位词创建的 `setInterval` 在组件卸载时从未清理，在途异步请求结束后甚至可能重新拉起新的定时器。补丁在卸载时清除定时器，并拦截清理后的异步重启。
 
-### 启动侧边栏闪动与阻塞滚轮
+### 启动侧边栏闪动、阻塞滚轮与包装分配
 
 - 启动自动登录时，客户端会在重新拉取前先把 `starPlaylistId`、`favPlaylist` 和 `favPlaylistIdsMap` 置空，导致侧边栏歌单先消失再弹回来。补丁在恢复已有登录态时跳过这步清空。
-- 一处调用 `stopPropagation` 的 `wheel` 监听未声明 `{ passive: true }`，迫使 Chromium 在滚动前等待主线程响应。补丁将其改为 passive 监听。
+- 五处从不调用 `preventDefault()` 的 `wheel` 监听（两处 `stopPropagation` 包装、黑胶评论区滚动、主滚动容器恢复位置，以及推荐页挂在 `document` 上的下拉关闭监听）未声明 `{ passive: true }`，迫使 Chromium 在滚动前等待主线程响应。补丁将这五处全部改为 passive 监听。
+- `react-activation` 包装 `React.createElement` 时在全站每次创建元素都会额外分配三个临时数组。补丁将其改为零分配透传 `arguments`。
+- 底部播放栏维护 `minibar-shown` 类名的 `useEffect` 依赖了整个当前曲目对象（`[y]` / `[m]`），但内部只用到了布尔值 `!!y` / `!!m`，导致每次切歌都会先从 `<html>` 移除再立刻加回 `minibar-shown`，触发全文档样式重算。补丁把依赖收窄为 `[!!y]` / `[!!m]`，切歌时不再反复改写根元素类名。

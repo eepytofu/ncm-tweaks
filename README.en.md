@@ -4,16 +4,14 @@
 
 A BetterNCM plugin for NetEase Cloud Music 3.x on Windows for lyric sync, performance, privacy, and UI cleanup.
 
-![NCM Tweaks settings panel](docs/settings.webp)
-
 ## What it does
 
 - Keeps lyrics in sync during playback, seeking, and app restarts.
-- Cuts idle CPU/GPU wakeups and startup overhead by pausing hidden animations, restoring window occlusion throttling, deferring Now Playing until first open, and muting routine logs.
+- Cuts idle CPU/GPU wakeups, startup weight, and page-switch/list stutter by pausing hidden animations, restoring window occlusion throttling, deferring Now Playing until first open, trimming redundant layout and render work, and muting routine logs.
 - Switches only `webdb.dat` to bounded SQLite WAL mode and caps local request cache growth.
-- Blocks trackers, usage logs, ad metrics, and performance reporting; stops VIP popups, automatic renewal prompts, 360 promos, and daily/feature push toasts (keeps Listen Together invites and manual VIP checkout).
+- Blocks trackers, usage logs, ad metrics, performance reporting, and remote log pulls, and strips tracking parameters from shared links; stops VIP popups, automatic renewal prompts, 360 promos, and daily/feature push toasts (keeps Listen Together invites and manual VIP checkout).
 - Disables the Xunlei P2P background proxy so audio streams directly instead of using your upload bandwidth.
-- Fixes BetterNCM header spacing, menu auto-close on navigation, Home/Choice layout shifts, and scroll lag; optional toggles remove Now Playing bar flicker and hide Home/Choice promo banners, the pet icon, or selected sidebar tabs and red dots.
+- Fixes BetterNCM header spacing, menu auto-close on navigation, Home/Choice layout shifts, track-switch style thrashing, and blocking wheel scroll; optional toggles remove Now Playing bar flicker and hide Home/Choice promo banners, the pet icon, or selected sidebar tabs and red dots.
 
 For a technical breakdown of the underlying NCM bugs and how each fix works, see [How it works](docs/how-it-works.en.md).
 
