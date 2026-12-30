@@ -3,6 +3,7 @@
 <meta http-equiv="Content-Security-Policy" content="connect-src data:; script-src 'self' 'unsafe-inline'">
 <title>NCM Tweaks offline checks</title>
 <pre id="result">Running...</pre>
+<div id="root"></div>
 <div class="IconBar_test"><div class="MiniModeIconBar_test">
     <div><button title="BetterNCM"></button></div>
     <div><span aria-label="mini-pet"></span></div>
@@ -11,6 +12,8 @@
     <div><span class="PetEntryIconWrap_test"></span></div>
 </div></div>
 <main class="right-container" style="color:red;display:none"></main><section class="better-ncm-manager"></section>
+<div id="home-scroller" style="height:200px;overflow-y:auto;position:relative"><div id="page_pc_home"><div class="new-home-style"><div id="home-s0" style="height:120px"></div><div id="home-s1" style="height:120px;margin-top:900px"></div></div></div></div>
+<div id="search-scroller" style="height:200px;overflow-y:auto"><div class="new-home-style"><div id="search-s0" style="height:120px"></div><div id="search-s1" style="height:120px;margin-top:900px"></div></div></div>
 <script>
     // Only the host boundary is simulated. The panel, observers and requests run in the browser.
     const commands = [];
@@ -31,6 +34,18 @@
     let marketMounts = 0;
     const market = { _getConfigElement: () => { marketMounts++; return document.createElement("article"); } };
     window.loadedPlugins = { PluginMarket: { injects: [market] } };
+    const routerListeners = [];
+    // Simulate React 16 double-buffered HostRoot where __reactContainere$* stays on the stale empty root (child: null)
+    // and the live fiber tree hangs off stateNode.current.
+    document.getElementById("root").__reactContainere$test = {
+        child: null,
+        stateNode: {
+            current: {
+                memoizedProps: {},
+                child: { memoizedProps: { history: { listen: fn => { routerListeners.push(fn); return () => {}; } } } }
+            }
+        }
+    };
 </script>
 <script src="../src/settings.js"></script>
 <script src="../src/telemetry.js"></script>
@@ -181,11 +196,122 @@
         document.head.appendChild(script);
         await new Promise(resolve => setTimeout(resolve, 10));
         check(!script.isConnected && loads === 1, "blocked NetEase script fires exactly one load");
+        const bodyScript = document.createElement("script");
+        bodyScript.src = "https://s3.music.126.net/desktopApmSdk.js";
+        document.body.appendChild(bodyScript);
+        check(!bodyScript.isConnected, "blocked NetEase script on body");
+        const plainDiv = document.createElement("div");
+        check(plainDiv.appendChild === Node.prototype.appendChild && !String(Node.prototype.appendChild).includes("isTelemetryScript"), "Node.prototype.appendChild stays unwrapped");
         const extScript = document.createElement("script");
         extScript.src = "https://example.invalid/musicapm.js";
         document.head.appendChild(extScript);
         check(extScript.isConnected, "third-party script filename not blocked");
         extScript.remove();
+
+        // Off-screen Home sections get content-visibility:hidden while visible ones stay untouched; non-KeepAlive routes are ignored.
+        const scroller = document.getElementById("home-scroller");
+        const s0 = document.getElementById("home-s0");
+        const s1 = document.getElementById("home-s1");
+        const searchS1 = document.getElementById("search-s1");
+        for (let i = 0; i < 40 && s1.dataset.ntOffscreen !== "1"; i++) {
+            await new Promise(resolve => setTimeout(resolve, 25));
+        }
+        check(s0.style.contentVisibility === "" && s1.style.contentVisibility === "hidden" && s1.dataset.ntOffscreen === "1", "off-screen home section hidden without containing visible section");
+        check(searchS1.style.contentVisibility === "" && !searchS1.dataset.ntOffscreen, "non-KeepAlive .new-home-style routes ignored");
+        // KeepAlive-style detach must preserve visible sections while detached, not just after reattach.
+        const scrollerParent = scroller.parentNode;
+        scrollerParent.removeChild(scroller);
+        await new Promise(resolve => setTimeout(resolve, 60));
+        check(s0.style.contentVisibility === "" && s1.style.contentVisibility === "hidden", "KeepAlive detach preserves visible home sections while detached");
+        scrollerParent.appendChild(scroller);
+        await new Promise(resolve => setTimeout(resolve, 60));
+        check(s0.style.contentVisibility === "" && s1.style.contentVisibility === "hidden", "KeepAlive reattach preserves section visibility");
+        // Hiding an ancestor (like BetterNCM's overlay setting display:none) must not hide visible sections.
+        scroller.style.display = "none";
+        await new Promise(resolve => setTimeout(resolve, 60));
+        check(s0.style.contentVisibility === "", "display:none ancestor preserves visible home sections");
+        scroller.style.display = "";
+        await new Promise(resolve => setTimeout(resolve, 60));
+        // Scrolling the off-screen section into view reveals it cleanly.
+        scroller.scrollTop = 900;
+        for (let i = 0; i < 40 && s1.dataset.ntOffscreen === "1"; i++) {
+            await new Promise(resolve => setTimeout(resolve, 25));
+        }
+        check(s1.style.contentVisibility === "" && !s1.dataset.ntOffscreen, "scrolling reveals off-screen home section");
+        scroller.scrollTop = 0;
+        for (let i = 0; i < 40 && s1.dataset.ntOffscreen !== "1"; i++) {
+            await new Promise(resolve => setTimeout(resolve, 25));
+        }
+        // KeepAlive reattaching into a brand-new scroll ancestor must rebind the IntersectionObserver cleanly.
+        const scroller2 = document.createElement("div");
+        scroller2.style.cssText = "height:200px;overflow-y:auto;position:relative";
+        const homeNode = document.getElementById("page_pc_home");
+        scroller2.appendChild(homeNode);
+        scrollerParent.replaceChild(scroller2, scroller);
+        history.pushState(null, "", location.href);
+        scroller2.scrollTop = 900;
+        for (let i = 0; i < 40 && s1.dataset.ntOffscreen === "1"; i++) {
+            await new Promise(resolve => setTimeout(resolve, 25));
+        }
+        check(s1.style.contentVisibility === "" && !s1.dataset.ntOffscreen, "re-parented KeepAlive scroll ancestor rebinds observer and reveals on scroll");
+        scroller2.scrollTop = 0;
+        for (let i = 0; i < 40 && s1.dataset.ntOffscreen !== "1"; i++) {
+            await new Promise(resolve => setTimeout(resolve, 25));
+        }
+        // Unmounting a non-KeepAlive list (like Choice Vertical Zones) disconnects and clears its observer on navigation.
+        const zone = document.createElement("div");
+        zone.id = "page_pc_music_rcmd_zone";
+        zone.className = "new-home-style";
+        const zoneInner = document.createElement("div");
+        zone.appendChild(zoneInner);
+        document.body.appendChild(zone);
+        history.pushState(null, "", location.href);
+        check(!!zoneInner._ntOffscreen, "Choice Vertical Zone attaches off-screen observer");
+        zone.remove();
+        history.pushState(null, "", location.href);
+        check(!zoneInner._ntOffscreen, "disconnected list releases its off-screen observer on navigation");
+        // Detached KeepAlive section retains hidden state until optimizePerf is turned off and the route reattaches asynchronously via createMemoryHistory goBack() (no window.history.pushState).
+        check(routerListeners.length === 1, "binds React Router memory history listener");
+        scrollerParent.removeChild(scroller2);
+        api.update({ optimizePerf: false });
+        routerListeners.forEach(fn => fn());
+        await Promise.resolve();
+        scrollerParent.appendChild(scroller2);
+        for (let i = 0; i < 40 && s1.dataset.ntOffscreen === "1"; i++) {
+            await new Promise(resolve => setTimeout(resolve, 25));
+        }
+        check(s1.style.contentVisibility === "" && !s1.dataset.ntOffscreen, "async KeepAlive reattach via memory history goBack reveals lingering off-screen sections");
+        api.update({ optimizePerf: true });
+        // Off-screen section that mounts with height 0 and later populates off-screen gets hidden on the next scan.
+        const lazySec = document.createElement("div");
+        lazySec.style.marginTop = "200px";
+        document.querySelector("#page_pc_home > .new-home-style").appendChild(lazySec);
+        await new Promise(resolve => setTimeout(resolve, 50));
+        check(!lazySec.dataset.ntOffscreen, "zero-height off-screen placeholder is not prematurely hidden");
+        lazySec.style.height = "120px";
+        history.pushState(null, "", location.href);
+        for (let i = 0; i < 40 && lazySec.dataset.ntOffscreen !== "1"; i++) {
+            await new Promise(resolve => setTimeout(resolve, 25));
+        }
+        check(lazySec.style.contentVisibility === "hidden" && lazySec.dataset.ntOffscreen === "1", "off-screen section that grows after mount gets hidden on re-probe");
+        lazySec.remove();
+        // Vinyl comment cards get content-visibility:auto while virtualized CellMeasurer comment pages stay visible.
+        const vinylArea = document.createElement("div");
+        vinylArea.setAttribute("data-testid", "tid_vinyl_commentarea");
+        const vinylCard = document.createElement("div");
+        vinylCard.className = "CommentCardWrapper_ck1ls5x";
+        vinylArea.appendChild(vinylCard);
+        const virtCard = document.createElement("div");
+        virtCard.className = "CommentCardWrapper_ck1ls5x";
+        document.body.appendChild(vinylArea);
+        document.body.appendChild(virtCard);
+        check(getComputedStyle(vinylCard).contentVisibility === "auto", "Vinyl comment cards get content-visibility:auto under optimizePerf");
+        check(getComputedStyle(virtCard).contentVisibility === "visible", "standalone virtualized comment cards stay visible for CellMeasurer");
+        api.update({ optimizePerf: false });
+        check(getComputedStyle(vinylCard).contentVisibility === "visible", "toggling optimizePerf off clears Vinyl comment card content-visibility");
+        api.update({ optimizePerf: true });
+        vinylArea.remove();
+        virtCard.remove();
         let yidunFetchAllowed = false;
         try { await fetch("https://ac.dun.163.com/v2/config/js"); } catch (e) { yidunFetchAllowed = true; }
         check(yidunFetchAllowed, "Yidun Watchman config fetch not blocked");

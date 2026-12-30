@@ -167,8 +167,11 @@
         root.__ncmTweaksMatchScript = isBlockedScriptUrl;
         root.__ncmTweaksRecordBlock = recordBlock;
         if (!root.__ncmTweaksEarlyHook) {
-            interceptNodeInsert(Node.prototype, "appendChild");
-            interceptNodeInsert(Node.prototype, "insertBefore");
+            [root.HTMLHeadElement, root.HTMLBodyElement, root.HTMLHtmlElement].forEach(function (Ctor) {
+                if (!Ctor || !Ctor.prototype) return;
+                interceptNodeInsert(Ctor.prototype, "appendChild");
+                interceptNodeInsert(Ctor.prototype, "insertBefore");
+            });
         }
 
         if (navigator && typeof navigator.sendBeacon === "function") {
