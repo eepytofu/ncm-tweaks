@@ -23,11 +23,17 @@
         setItem: (key, value) => writes.push(JSON.parse(value))
     } });
     const openedUrls = [];
-    window.betterncm = { ncm: { openUrl: url => openedUrls.push(url) } };
+    let fakeNcmVersion = "3.1.46.205697";
+    window.betterncm = { ncm: { openUrl: url => openedUrls.push(url), getNCMVersion: () => fakeNcmVersion } };
     let fakeUnsupported = false;
+    let fakeNativeNull = false;
+    let fakeMainReady = true;
+    let fakePatches = 0x1ffffff;
+    window.__ncmTweaksTier = "full";
     window.betterncm_native = { native_plugin: { call(name, [cmd]) {
+        if (fakeNativeNull) return null;
         if (name === "ncm_tweaks.control" && cmd.startsWith("set:")) commands.push(cmd);
-        return JSON.stringify({ ok: true, unsupportedVersion: fakeUnsupported });
+        return JSON.stringify({ ok: true, mainReady: fakeMainReady, patches: fakeUnsupported ? 0 : fakePatches, unsupportedVersion: fakeUnsupported });
     } } };
     let getPanel;
     window.plugin = { onConfig: fn => { getPanel = fn; } };
@@ -100,11 +106,67 @@
             document.querySelectorAll("[data-nt-role=pet]").length === 4,
             "header wiring covers BetterNCM and all pet variants"
         );
-        check(panel.querySelector('[data-nt-warn="unsupported"]').hidden === true, "unsupported banner hidden on supported build");
+        check(panel.querySelector('[data-nt-warn]').hidden === true, "status banner hidden on full build");
+        check(panel.querySelectorAll('.nt-badge:not([hidden])').length === 0, "no capability badges on full build");
+        // Compatibility mode (3.1.0-3.1.44): also inferred from getNCMVersion() even if __ncmTweaksTier is missing, plus aria-describedby wiring.
+        window.__ncmTweaksTier = null;
+        fakeNcmVersion = "3.1.25.204860";
+        fakePatches = 0x1ffffff & ~((1 << 21) | (1 << 18) | (1 << 15)); // missing CmdLine, ApmInit, P2P
+        const compatPanel = window.NcmTweaks.panel.build(api);
+        const compatBanner = compatPanel.querySelector('[data-nt-warn="compat"]');
+        const storageInput = compatPanel.querySelector('[data-nt-key="optimizeStorage"]');
+        const storageRow = storageInput.closest('.nt-row');
+        const storageBadge = storageRow.querySelector('.nt-badge');
+        const storageDesc = storageRow.querySelector('.nt-desc');
+        check(compatBanner && !compatBanner.hidden && compatBanner.textContent.includes("Compatibility mode"), "compat banner inferred from host version in en");
+        check(compatPanel.querySelector('[data-nt-key="fixLyricTiming"]').disabled === false && compatPanel.querySelector('[data-nt-key="fixLyricTiming"]').closest('.nt-row').dataset.ntCap === "full", "lyric timing stays full in compat mode");
+        check(storageInput.disabled === false && storageRow.dataset.ntCap === "partial" && storageDesc.textContent.includes("WAL") && storageDesc.textContent.includes("3.1.45+") && storageInput.getAttribute("aria-describedby").includes(storageBadge.id), "storage marked partial with honest compat description and aria-describedby");
+        check(compatPanel.querySelector('[data-nt-key="blockP2P"]').disabled === true && compatPanel.querySelector('[data-nt-key="blockP2P"]').closest('.nt-row').dataset.ntCap === "unavailable", "missing native patch disables its toggle");
+        compatPanel.querySelector('[data-nt-lang="zh"]').click();
+        check(compatBanner.textContent.includes("兼容模式") && storageBadge.textContent === "部分生效", "compat banner and badges switch to zh");
+        compatPanel.querySelector('[data-nt-lang="en"]').click();
+        if (typeof compatPanel._ntDestroy === "function") compatPanel._ntDestroy();
+        // Early compat floor (3.1.0, 0x1D987FF: no Cooper360, no app.chunk hijacks): promo copy does not claim 360/cashier; missing audio disables lyric toggle.
+        fakeNcmVersion = "3.1.0.203271";
+        fakePatches = 0x1D987FF;
+        const earlyPanel = window.NcmTweaks.panel.build(api);
+        const earlyPromoDesc = earlyPanel.querySelector('[data-nt-key="blockPromoPopups"]').closest('.nt-row').querySelector('.nt-desc').textContent;
+        check(earlyPromoDesc.includes("VIP") && !earlyPromoDesc.includes("360") && !earlyPromoDesc.includes("cashier"), "3.1.0 promo copy omits missing 360 and cashier hooks");
+        fakePatches = 0x1D987FF & ~0x0f;
+        earlyPanel._ntRefreshCaps();
+        check(earlyPanel.querySelector('[data-nt-key="fixLyricTiming"]').disabled === true, "3.1.0 missing native audio disables lyric toggle when no app.chunk lyric hijack applies");
+        if (typeof earlyPanel._ntDestroy === "function") earlyPanel._ntDestroy();
+        // Pending native init (mainReady: false) keeps switches enabled and refreshes when ready.
+        window.__ncmTweaksTier = "full";
+        fakeNcmVersion = "3.1.46.205697";
+        fakeMainReady = false;
+        fakePatches = 0;
+        const pendingPanel = window.NcmTweaks.panel.build(api);
+        check(pendingPanel.querySelector('[data-nt-key="fixLyricTiming"]').disabled === false, "pending mainReady does not prematurely disable native toggles");
+        fakeMainReady = true;
+        fakePatches = 0x1ffffff & ~((1 << 15) | (1 << 14));
+        pendingPanel._ntRefreshCaps();
+        check(pendingPanel.querySelector('[data-nt-key="blockP2P"]').disabled === true, "refreshCaps updates toggle availability once mainReady settles");
+        const fullMissPromoDesc = pendingPanel.querySelector('[data-nt-key="blockPromoPopups"]').closest('.nt-row').querySelector('.nt-desc').textContent;
+        check(!fullMissPromoDesc.includes("3.1.45+"), "full-tier native miss does not tell 3.1.46 users they need 3.1.45+");
+        if (typeof pendingPanel._ntDestroy === "function") pendingPanel._ntDestroy();
+        // Missing native DLL (nativeStatus === null) on a full-tier build shows notice banner, disables pure-native P2P, and keeps hijack-backed mixed toggles Partial (still toggleable).
+        fakeNativeNull = true;
+        const noNativePanel = window.NcmTweaks.panel.build(api);
+        const noNativeBanner = noNativePanel.querySelector('[data-nt-warn="unsupported"]');
+        check(noNativeBanner && !noNativeBanner.hidden && noNativeBanner.textContent.includes("backend.dll"), "missing native DLL shows notice banner");
+        check(noNativePanel.querySelector('[data-nt-key="blockP2P"]').disabled === true, "missing native DLL disables pure-native P2P toggle");
+        check(noNativePanel.querySelector('[data-nt-key="optimizeStorage"]').disabled === false && noNativePanel.querySelector('[data-nt-key="optimizeStorage"]').closest('.nt-row').dataset.ntCap === "partial", "missing native DLL keeps hijack-backed storage toggle Partial");
+        check(noNativePanel.querySelector('[data-nt-key="blockPromoPopups"]').disabled === false && noNativePanel.querySelector('[data-nt-key="blockPushToasts"]').disabled === false, "missing native DLL keeps hijack-backed popup/toast toggles enabled");
+        if (typeof noNativePanel._ntDestroy === "function") noNativePanel._ntDestroy();
+        fakeNativeNull = false;
+        fakePatches = 0x1ffffff;
+        // Unsupported build (<3.1.0 or >=3.1.47): warning banner + native-only switches disabled.
         fakeUnsupported = true;
         const warnPanel = window.NcmTweaks.panel.build(api);
         const warnEl = warnPanel.querySelector('[data-nt-warn="unsupported"]');
         check(warnEl && !warnEl.hidden && warnEl.textContent.includes("not supported"), "unsupported banner shown in en");
+        check(warnPanel.querySelector('[data-nt-key="fixLyricTiming"]').disabled === true && warnPanel.querySelector('[data-nt-key="hidePetIcon"]').disabled === false, "unsupported disables native-only toggles while keeping UI toggles enabled");
         warnPanel.querySelector('[data-nt-lang="zh"]').click();
         check(warnEl.textContent.includes("尚未适配"), "unsupported banner switches to zh");
         warnPanel.querySelector('[data-nt-lang="en"]').click();
