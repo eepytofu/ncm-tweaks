@@ -49,19 +49,26 @@ jobs:
           }
 
           $totalRules = 0
+          $regexPatterns = @()
           foreach ($range in $m.hijacks.PSObject.Properties) {
             $seenIds = [System.Collections.Generic.HashSet[string]]::new()
             foreach ($res in $range.Value.PSObject.Properties) {
               foreach ($rule in $res.Value) {
-                if ($rule.type -ne "replace") { throw "Unsupported hijack type: $($rule.id)" }
+                if ($rule.type -notin @("replace", "regex")) { throw "Unsupported hijack type: $($rule.id)" }
                 if ([string]::IsNullOrWhiteSpace($rule.id)) { throw "Empty hijack rule id in $($res.Name)" }
                 if (-not $seenIds.Add($rule.id)) { throw "Duplicate hijack rule id in $($range.Name): $($rule.id)" }
                 if ([string]::IsNullOrEmpty($rule.from) -or [string]::IsNullOrEmpty($rule.to)) {
                   throw "Empty from/to in hijack rule: $($rule.id)"
                 }
+                if ($rule.type -eq "regex") { $regexPatterns += $rule.from }
                 $totalRules++
               }
             }
+          }
+          if ($regexPatterns.Count -gt 0) {
+            $regexJson = ConvertTo-Json -InputObject @($regexPatterns) -Compress
+            $regexJson | node -e 'const fs = require("fs"); for (const p of JSON.parse(fs.readFileSync(0, "utf8"))) new RegExp(p);'
+            if ($LASTEXITCODE -ne 0) { throw "Invalid JS RegExp in manifest.json hijacks" }
           }
 
           python -m py_compile tools/check-upgrade.py
