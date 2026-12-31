@@ -5,7 +5,10 @@
 A technical breakdown of what NetEase Cloud Music 3.x gets wrong on Windows and how NCM Tweaks fixes it. For install steps and a feature summary, see [README.en.md](../README.en.md).
 
 > [!NOTE]
-> Everything below reflects NCM 3.1.46 (tested on 3.1.46.205697) with BetterNCM 1.3.4. Native hooks ([backend.dll](../native/backend.cpp)) and bundle replacements ([manifest.json](../manifest.json)) are strictly version-gated and signature-matched, so an untested NCM update disables them automatically instead of half-patching.
+> Full details below target NCM 3.1.45 to 3.1.46 (live-verified on 3.1.46.205697) with BetterNCM 1.3.4. Native hooks ([backend.dll](../native/backend.cpp)) and bundle replacements ([manifest.json](../manifest.json)) match unique signatures and are tiered by version:
+> - 3.1.45 to 3.1.46: everything on.
+> - 3.1.0 to 3.1.44: compatibility mode. Every uniquely matched native patch and the bundle rules that still match are on, and Settings marks the rest Partial or Unavailable (live-verified on 3.1.0.203271 with 18 of 25 and 3.1.15.204255 with 19 of 25 native patches, both including all 10 audio timing fixes).
+> - Anything else (older than 3.1.0 or untested newer builds): native patches and hijacks turn off automatically.
 
 ## Contents
 

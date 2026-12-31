@@ -13,7 +13,7 @@ Chinese and English are both fine in issues, PRs, and comments. I'm not a native
 ## Dev setup and layout
 
 - `src/` holds plain JS injected straight into NCM (no build step), loaded in the order listed in `manifest.json` under `injects.Main`.
-- `manifest.json` holds metadata, supported NCM version bounds, and literal web-bundle replacements (`hijacks`).
+- `manifest.json` holds metadata, supported NCM version bounds, and web-bundle replacements (`hijacks`).
 - `native/backend.cpp` is the C++20 native plugin, built with `native/build.ps1`. Leave `backend.dll` and `.plugin` out of git; CI builds them on release.
 - `tools/check-upgrade.py` checks `hijacks` anchors and JS syntax. `tools/check-runtime.html` runs offline checks for settings, panel copy, DOM hooks, and telemetry filters.
 
@@ -32,14 +32,14 @@ A few codebase rules:
 - In `src/ui.js`, stay friendly to NCM 3.x themes. Avoid `!important` unless you're overriding BetterNCM's own `!important` rules or wiring an opt-in hide toggle.
 - In `src/telemetry.js`, never block NetEase Yidun Watchman login or security endpoints (`acstatic-dun.*`, `ac.dun.163.com`, `watchman*.js`).
 - New settings need both `zh` and `en` text in `src/panel.js` and test coverage in `tools/check-runtime.html`.
-- Only bump supported NCM version bounds (`ncm-version-req`, `hijacks`, and the version check in `native/backend.cpp`) for builds you actually tested, and keep all three in sync. Don't bump the plugin version in `manifest.json` or `src/settings.js` in normal PRs.
+- Keep `ncm-version-req`, the union of the `hijacks` ranges, and the version check in `native/backend.cpp` in sync. Only add builds you tested live to the full tier; older builds go in the compat range. Don't bump the plugin version in `manifest.json` or `src/settings.js` in normal PRs.
 - Use UTF-8 with LF line endings.
 
 ## Verification
 
 "Compiles" or "works for me" isn't enough on its own. GitHub Actions CI automatically checks `manifest.json`, syntax, `tools/check-runtime.html`, and a zero-warning `backend.dll` build on every PR, while live NCM verification is still up to you. Before opening a PR:
 
-1. Run `python tools/check-upgrade.py --syntax` (needs Python 3 and Node.js) against your installed NCM build and make sure every hijack matches uniquely with no syntax errors.
+1. Run `python tools/check-upgrade.py --syntax` (needs Python 3 and Node.js) against your installed NCM build (it picks the matching hijack range automatically; pass `--ncm-version X.Y.Z` or `--all-ranges` to check another range) and make sure every hijack matches uniquely with no syntax errors.
 2. Open `tools/check-runtime.html` in a browser and check that it ends in `PASS`.
 3. Load the plugin live from `plugins_dev` in NetEase Cloud Music and include:
    - Your exact NCM build (e.g. 3.1.46.205697) and BetterNCM version (e.g. 1.3.4).

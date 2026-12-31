@@ -17,12 +17,15 @@ For a technical breakdown of the underlying NCM bugs and how each fix works, see
 
 ## Requirements
 
-- NetEase Cloud Music 3.1.46 on 64-bit Windows (tested on 3.1.46.205697; native patches and hijacks disable automatically on untested versions).
+- NetEase Cloud Music 3.1.0 to 3.1.46 on 64-bit Windows:
+  - 3.1.45 to 3.1.46 get full support (everything enabled; live-verified on 3.1.46.205697).
+  - 3.1.0 to 3.1.44 run in compatibility mode: UI tweaks and every native patch that matches still work, and anything that needs 3.1.45+ shows as Partial or Unavailable in Settings (live-verified on 3.1.0.203271 and 3.1.15.204255).
+  - Other untested versions automatically disable native patches and hijacks.
 - [BetterNCM 1.3.4](https://github.com/std-microblock/chromatic/releases/tag/1.3.4).
 
 ## Notes
 
-- The native module (`backend.dll`) installs in-process audio, performance, database, telemetry/popup, and P2P hooks/patches, gated to NCM 3.1.46.
+- The native module (`backend.dll`) installs in-process audio, performance, database, telemetry/popup, and P2P hooks/patches across NCM 3.1.0 to 3.1.46. Each patch matches a unique signature and skips cleanly if absent.
 - Native feature flags are stored in `HKCU\Software\NcmTweaks\disabledFeatures` (uninstalling the plugin does not remove this key).
 - "Optimize cache & database" (enabled by default) switches `webdb.dat` to SQLite WAL mode with `synchronous=NORMAL` (a sudden power loss can roll back the most recently committed writes). Disable the toggle and restart once before uninstalling to revert `webdb.dat` back to `DELETE` journal mode.
 
