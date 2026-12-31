@@ -29,7 +29,7 @@ cd C:\betterncm\plugins_dev\ncm-tweaks
 改动约定：
 
 - 一个 PR 只修一件事，别顺手改无关代码的格式。
-- `src/ui.js` 要尽量兼容 3.x 主题，除了覆盖 BetterNCM 自身的 `!important` 或用户主动开的隐藏开关，少用 `!important`。
+- `src/ui.js` 要尽量兼容 3.x 主题，除了覆盖 BetterNCM 自身的 `!important`、行内样式或用户主动开的隐藏开关，少用 `!important`。
 - `src/telemetry.js` 不要拦截网易易盾登录/安全校验相关的域名和脚本（`acstatic-dun.*`、`ac.dun.163.com`、`watchman*.js`）。
 - 新增或改动设置项时，顺手把 `src/panel.js` 的中英文文案和 `tools/check-runtime.html` 的检查一起补上。
 - `ncm-version-req`、`hijacks` 各版本范围的并集和 `native/backend.cpp` 里的版本判断要保持一致；完整支持档只填实测过的版本，旧版本归入兼容范围。普通 PR 不用改 `manifest.json` 和 `src/settings.js` 里的插件版本号。
@@ -39,7 +39,7 @@ cd C:\betterncm\plugins_dev\ncm-tweaks
 
 只写「能编译」或「我这边正常」不够。提 PR 后 GitHub Actions 会自动检查 `manifest.json`、语法、`tools/check-runtime.html` 和 `backend.dll` 零警告编译，但真机验证仍需要你自己完成并把结果贴在 PR 里：
 
-1. 跑一遍 `python tools/check-upgrade.py --syntax`（需要 Python 3 和 Node.js），脚本会自动按当前安装的网易云版本挑选对应的劫持范围（也可用 `--ncm-version X.Y.Z` 或 `--all-ranges` 指定），确认每条替换规则都唯一匹配且没有语法报错。
+1. 跑一遍 `python tools/check-upgrade.py --syntax`（需要 Python 3 和 Node.js），确认每条替换规则都唯一匹配且没有语法报错。脚本会自动按当前安装的网易云版本挑选对应的劫持范围，也可用 `--ncm-version X.Y.Z` 或 `--all-ranges` 指定。
 2. 用浏览器打开 `tools/check-runtime.html`，确认最后显示 `PASS`。
 3. 把插件放到 `plugins_dev` 在真实网易云音乐里跑一遍，在 PR 里写清楚：
    - 网易云具体版本号（比如 3.1.46.205697）和 BetterNCM 版本（比如 1.3.4）。
