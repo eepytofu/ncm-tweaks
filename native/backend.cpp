@@ -382,13 +382,14 @@ uint8_t* findPattern(const uint8_t* imgBase, const uint8_t* textBase, size_t tex
     return found;
 }
 
-bool getModuleTextSection(HMODULE mod, const uint8_t*& outBase, size_t& outSize) {
+bool getModuleTextSection(HMODULE mod, const uint8_t*& outBase, size_t& outSize, size_t* outImageSize = nullptr) {
     auto* base = reinterpret_cast<const uint8_t*>(mod);
     auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
     if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew <= 0) return false;
     auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
     if (nt->Signature != IMAGE_NT_SIGNATURE ||
         nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) return false;
+    if (outImageSize) *outImageSize = nt->OptionalHeader.SizeOfImage;
     auto* sec = IMAGE_FIRST_SECTION(nt);
     for (WORD i = 0; i < nt->FileHeader.NumberOfSections; ++i) {
         if (memcmp(sec[i].Name, ".text", 5) == 0 && (sec[i].Name[5] == '\0')) {
@@ -398,6 +399,50 @@ bool getModuleTextSection(HMODULE mod, const uint8_t*& outBase, size_t& outSize)
         }
     }
     return false;
+}
+
+uint8_t* findWinOcclusionSite(const uint8_t* imgBase, size_t imgSize,
+                              const uint8_t* textBase, size_t textSize) {
+    constexpr char kPattern[] =
+        "48 8d 15 ?? ?? ?? ?? 48 8d 4d 48 e8 ?? ?? ?? ?? "
+        "48 8d 55 48 48 8d 8d ?? ?? 00 00 e8 ?? ?? ?? ?? 90 "
+        "48 8d 15 ?? ?? ?? ?? 48 8d 8d ?? ?? 00 00";
+    constexpr char kTargetStr[] = ",CalculateNativeWinOcclusion";
+    constexpr size_t kTargetLen = sizeof(kTargetStr) - 1;
+    int16_t bytes[64];
+    size_t len = parsePattern(kPattern, bytes, sizeof(bytes) / sizeof(bytes[0]));
+    if (len == 0 || textSize < len || !imgBase || imgSize < kTargetLen) return nullptr;
+
+    auto isTarget = [&](const uint8_t* cand) -> bool {
+        if (!matchPatternAt(cand, bytes, len)) return false;
+        int32_t disp = 0;
+        memcpy(&disp, cand + 3, sizeof(disp));
+        const intptr_t off = (cand + 7 - imgBase) + disp;
+        if (off < 0 || static_cast<size_t>(off) > imgSize - kTargetLen) return false;
+        return memcmp(imgBase + off, kTargetStr, kTargetLen) == 0;
+    };
+
+    // Fast path on 3.1.46 pinned RVA before scanning .text.
+    const uint8_t* pinned = imgBase + 0xd94922;
+    if (pinned >= textBase && pinned + len <= textBase + textSize && isTarget(pinned)) {
+        return const_cast<uint8_t*>(pinned);
+    }
+
+    uint8_t* found = nullptr;
+    const uint8_t* anchorEnd = textBase + textSize - len + 10;
+    const uint8_t* cur = textBase + 9; // Byte 9 is 0x4d (less common than 0x48).
+    while (cur < anchorEnd) {
+        const auto* hit = static_cast<const uint8_t*>(
+            memchr(cur, 0x4d, static_cast<size_t>(anchorEnd - cur)));
+        if (!hit) break;
+        const uint8_t* cand = hit - 9;
+        if (isTarget(cand)) {
+            if (found) return nullptr;
+            found = const_cast<uint8_t*>(cand);
+        }
+        cur = hit + 1;
+    }
+    return found;
 }
 
 bool writeCode(void* dst, const void* src, size_t len) {
@@ -1251,7 +1296,8 @@ bool patchIatEntry(HMODULE mod, const char* dllName, const char* funcName, void*
     return true;
 }
 
-uint32_t installCleanupHooks(HMODULE mod, const uint8_t* imgBase, const uint8_t* textBase, size_t textSize) {
+uint32_t installCleanupHooks(HMODULE mod, const uint8_t* imgBase, size_t imgSize,
+                             const uint8_t* textBase, size_t textSize) {
     uint32_t mask = 0;
     if (uint8_t* addr = findPattern(
             imgBase, textBase, textSize, 0x97a70,
@@ -1309,11 +1355,7 @@ uint32_t installCleanupHooks(HMODULE mod, const uint8_t* imgBase, const uint8_t*
         }
     }
     // Re-enable Chromium window occlusion throttling by skipping ",CalculateNativeWinOcclusion" append.
-    if (uint8_t* addr = findPattern(
-            imgBase, textBase, textSize, 0xd94922,
-            "48 8d 15 ?? ?? ?? ?? 48 8d 4d 48 e8 ?? ?? ?? ?? "
-            "48 8d 55 48 48 8d 8d 18 0c 00 00 e8 ?? ?? ?? ?? 90 "
-            "48 8d 15 ?? ?? ?? ?? 48 8d 8d 48 0c 00 00")) {
+    if (uint8_t* addr = findWinOcclusionSite(imgBase, imgSize, textBase, textSize)) {
         if (!isFeatureEnabled(OptimizePerf)) {
             mask |= PatchWinOcclusion;
         } else {
@@ -1499,13 +1541,28 @@ uint32_t installCleanupHooks(HMODULE mod, const uint8_t* imgBase, const uint8_t*
     return mask;
 }
 
-uint32_t installAudioHooks(const uint8_t* imgBase, const uint8_t* textBase, size_t textSize,
+uint32_t installAudioHooks(const uint8_t* imgBase, size_t imgSize,
+                           const uint8_t* textBase, size_t textSize,
                            uint8_t* readFrameSite) {
     if (!readFrameSite) return 0;
+    // Verify the RIP-relative DIVSD operand is literally 1000.0 before arming byte patches.
+    if (readFrameSite[15] != 0xf2 || readFrameSite[16] != 0x0f ||
+        readFrameSite[17] != 0x5e || readFrameSite[18] != 0x05) {
+        return 0;
+    }
+    if (imgSize < sizeof(double)) return 0;
+    int32_t divDisp = 0;
+    memcpy(&divDisp, readFrameSite + 19, sizeof(divDisp));
+    const intptr_t divOff = (readFrameSite + 23 - imgBase) + divDisp;
+    if (divOff < 0 || static_cast<size_t>(divOff) > imgSize - sizeof(double)) return 0;
+    double divConst = 0.0;
+    memcpy(&divConst, imgBase + divOff, sizeof(divConst));
+    if (divConst != 1000.0) return 0;
+
     uint8_t* decodeLoopSite = findPattern(
         imgBase, textBase, textSize, 0x10b1cd4,
         "83 78 6c 00 74 ?? 48 8b 85 ?? ?? 00 00 83 78 68 00 74 ?? 48 8b 85 ?? ?? 00 00 48 83 c0 30 48 8b c8 e8 ?? ?? ?? ?? 48 8b c8 e8 ?? ?? ?? ?? f2 0f 11 85");
-    if (!decodeLoopSite) return 0;
+    if (!decodeLoopSite || decodeLoopSite[17] != 0x74) return 0;
     uint32_t mask = 0;
 
     // 1. Patch AudioDecoder::ReadFrame double / 1000.0 (8-byte DIVSD at +15 -> NOP).
@@ -1529,10 +1586,10 @@ uint32_t installAudioHooks(const uint8_t* imgBase, const uint8_t* textBase, size
         }
     }
 
-    // 4. Hook AudioStream::CheckSeek (15-byte clean prologue).
+    // 4. Hook AudioStream::CheckSeek (15-byte clean prologue; stack frame grew 0xf8->0x108 at 3.1.10).
     if (uint8_t* addr = findPattern(
             imgBase, textBase, textSize, 0x10b0100,
-            "4c 89 44 24 18 48 89 54 24 10 48 89 4c 24 08 55 57 48 81 ec 08 01 00 00 48 8d 6c 24 20 48 8d 0d ?? ?? ?? ?? e8 ?? ?? ?? ?? 48 8b 85 00 01 00 00 83 78 40 01 0f 85")) {
+            "4c 89 44 24 18 48 89 54 24 10 48 89 4c 24 08 55 57 48 81 ec ?? ?? 00 00 48 8d 6c 24 20 48 8d 0d ?? ?? ?? ?? e8 ?? ?? ?? ?? 48 8b 85 ?? ?? 00 00 83 78 40 01 0f 85")) {
         if (installDetour(addr, reinterpret_cast<void*>(&hookStreamCheckSeek), 15, reinterpret_cast<void**>(&g_origStreamCheckSeek))) {
             mask |= PatchStreamCheck;
         }
@@ -1605,7 +1662,8 @@ bool tryInstallInModule(HMODULE mod) {
     const uint8_t* imgBase = reinterpret_cast<const uint8_t*>(mod);
     const uint8_t* textBase = nullptr;
     size_t textSize = 0;
-    if (!getModuleTextSection(mod, textBase, textSize) || textSize < 4 * 1024 * 1024) return false;
+    size_t imgSize = 0;
+    if (!getModuleTextSection(mod, textBase, textSize, &imgSize) || textSize < 4 * 1024 * 1024) return false;
 
     uint8_t* readFrameSite = findPattern(
         imgBase, textBase, textSize, 0x1051dc6,
@@ -1614,8 +1672,8 @@ bool tryInstallInModule(HMODULE mod) {
     if (!readFrameSite && !(findIatEntry(mod, "apm_report_network_perf", "wow_net_pylon.dll") &&
                             findIatEntry(mod, "apm_trigger_report_data", "wow_net_pylon.dll"))) return false;
 
-    uint32_t mask = installAudioHooks(imgBase, textBase, textSize, readFrameSite);
-    mask |= installCleanupHooks(mod, imgBase, textBase, textSize);
+    uint32_t mask = installAudioHooks(imgBase, imgSize, textBase, textSize, readFrameSite);
+    mask |= installCleanupHooks(mod, imgBase, imgSize, textBase, textSize);
     {
         CsLock lock(g_patchLock);
         g_basePatchMask = mask;
@@ -1791,7 +1849,7 @@ bool isSupportedNcmVersion(const PluginAPI* api) {
     const uint16_t major = (*api->ncmVersion)[0];
     const uint16_t minor = (*api->ncmVersion)[1];
     const uint16_t patch = (*api->ncmVersion)[2];
-    return major == 3 && minor == 1 && patch == 46;
+    return major == 3 && minor == 1 && patch <= 46;
 }
 
 extern "C" __declspec(dllexport) int __cdecl BetterNCMPluginMain(PluginAPI* api) {
